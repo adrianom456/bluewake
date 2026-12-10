@@ -10,16 +10,86 @@
 // The native code at the options' hook sites (the ids in mods/betterww/
 // options.txt and mods/moduleart/options.txt). Each of Better Wind Waker's does
 // what its added assembly does at the same place, on the guest state the site
-// hands it.
+// hands it. Ids 6-85 belong to co-op's hooks, so the main-line ids for Shorter
+// Triforce, the steady sail and the art fixes are 100-102.
 enum {
     HOOK_SWING_TURN = 1,
     HOOK_INVERT_CAMERA_X = 2,
     HOOK_SAIL_WIND = 3,
     HOOK_SAIL_BRAKE = 4,
     HOOK_SAIL_IDLE_BRAKE = 5,
-    HOOK_HD_TRIFORCE = 6,
-    HOOK_SAIL_STEADY = 7,
-    HOOK_ART_FIX = 8,
+    HOOK_COOP_DRAW_POST = 6,
+    HOOK_COOP_MTXCALC_BASIC = 7,
+    HOOK_COOP_MTXCALC_SOFTIMAGE = 8,
+    HOOK_COOP_MTXCALC_MAYA = 9,
+    HOOK_COOP_PLAYER_REGISTER = 10,
+    HOOK_COOP_PLAYER_EXECUTE_BEGIN = 11,
+    HOOK_COOP_PLAYER_EXECUTE_END = 12,
+    HOOK_COOP_PLAYER_CREATE_RETURN = 13,
+    HOOK_COOP_PLAYER_PHASE1_MAIN_PTR = 14,
+    HOOK_COOP_PLAYER_PHASE1_LINK_PTR = 15,
+    HOOK_COOP_PLAYER_PHASE2 = 17,
+    HOOK_COOP_PLAYER_PHASE1_BEGIN = 18,
+    HOOK_COOP_PLAYER_PHASE2_RETURN = 19,
+    HOOK_COOP_CREATE_REQUEST = 22,
+    HOOK_COOP_CREATE_MANAGER = 23,
+    HOOK_COOP_PLAYER_DRAW_BEGIN = 24,
+    HOOK_COOP_SOLID_HEAP_BEGIN = 25,
+    HOOK_COOP_SOLID_HEAP_RESULT = 26,
+    HOOK_COOP_MDOEXT_SAVE_HEAP = 27,
+    HOOK_COOP_MDOEXT_RESTORE_HEAP = 28,
+    HOOK_COOP_FRAME_MANAGEMENT = 29,
+    HOOK_COOP_ACTOR_EXECUTE_BEGIN = 30,
+    HOOK_COOP_ACTOR_EXECUTE_END = 31,
+    HOOK_COOP_ACTOR_DRAW_BEGIN = 32,
+    HOOK_COOP_TBOX_REWARD_CREATE = 34,
+    HOOK_COOP_ITEM_PICKUP = 35,
+    HOOK_COOP_ITEM_PICKUP_COMPLETE = 36,
+    HOOK_COOP_ACTOR_DELETE_CONFIRMED = 37,
+    HOOK_COOP_SWITCH_OBSERVE = 38,
+    HOOK_COOP_SHIP_STEER_INIT = 39,
+    HOOK_COOP_MODEL_ENTRY = 40,
+    HOOK_COOP_TBOX_REWARD_CREATE_RETURN = 41,
+    HOOK_COOP_DEMO_ITEM_REWARD_COMPLETE = 42,
+    HOOK_COOP_RUNTIME_CREATE_BEGIN = 43,
+    HOOK_COOP_RUNTIME_CREATE_RETURN = 44,
+    HOOK_COOP_RUNTIME_CHILD_CREATE_BEGIN = 45,
+    HOOK_COOP_RUNTIME_CHILD_CREATE_RETURN = 46,
+    HOOK_COOP_RUNTIME_OFFSET_CHILD_CREATE_BEGIN = 47,
+    HOOK_COOP_RUNTIME_OFFSET_CHILD_CREATE_RETURN = 48,
+    HOOK_COOP_DOOR_EVENT_ORDER = 49,
+    HOOK_COOP_CREATE_REQUEST_STATE = 50,
+    HOOK_COOP_SWITCH_OFF_OBSERVE = 51,
+    HOOK_COOP_JOINT_ENTRY = 52,
+    HOOK_COOP_SWHEAVY_TOGGLE = 53,
+    HOOK_COOP_EVENT_ORDER = 54,
+    HOOK_COOP_BOMB_NORMAL_EXPLOSION = 57,
+    HOOK_COOP_BOMB_WATER_EXPLOSION = 58,
+    HOOK_COOP_RAT_ANIMATION_INIT = 59,
+    HOOK_COOP_ACTOR_EXECUTE_ENTRY_RETURN = 60,
+    HOOK_COOP_LINK_READY_ANIME_GUARD = 61,
+    HOOK_COOP_BEEDLE_POINT_AWARD = 62,
+    HOOK_COOP_BEEDLE_TRANSACTION_TRACE = 63,
+    HOOK_COOP_BEEDLE_TRANSACTION_SITE_A = 64,
+    HOOK_COOP_BEEDLE_TRANSACTION_SITE_B = 65,
+    HOOK_COOP_BOMB_SPEND_RESERVE = 66,
+    HOOK_COOP_BOMB_SPEND_FINISH = 67,
+    HOOK_COOP_BEEDLE_TRANSACTION_SITE_A_RETURN = 68,
+    HOOK_COOP_BEEDLE_TRANSACTION_SITE_B_RETURN = 69,
+    HOOK_COOP_THROWSTONE_DRAW = 72,
+    HOOK_COOP_ACTOR_DRAW_RETURN = 73,
+    HOOK_COOP_LINK_MORF_CALC_TRACE = 74,
+    HOOK_COOP_LINK_JOINT_BEFORE = 75,
+    HOOK_COOP_LINK_JOINT_BEFORE_RETURN = 76,
+    HOOK_COOP_LINK_ARM_SHIP_CREATE_GUARD = 77,
+    HOOK_COOP_LINK_ARM_SHIP_MODE_GUARD = 78,
+    HOOK_COOP_LINK_ARM_ANGLE_APPLIED = 79,
+    HOOK_COOP_LINK_MTXCALC_BASIC_RETURN = 81,
+    HOOK_COOP_LINK_MTXCALC_SOFTIMAGE_RETURN = 83,
+    HOOK_COOP_LINK_MTXCALC_MAYA_RETURN = 85,
+    HOOK_HD_TRIFORCE = 100,
+    HOOK_SAIL_STEADY = 101,
+    HOOK_ART_FIX = 102,
 };
 
 typedef u32 (*NativeHookFn)(CPUState* ctx, u32 id);
@@ -33,6 +103,10 @@ static CPUState* g_cpu;
 static u32 g_instant_text;
 static u32 g_brisk_sail;
 static u32 g_invert_camera_x;
+static u32 g_coop_render;
+static BlueWakeCoopDrawPostFn g_coop_draw_post;
+static BlueWakeCoopCalcBypassFn g_coop_calc_bypass;
+static BlueWakeCoopLifecycleFn g_coop_lifecycle;
 static BluewakeArtFixWindowFn g_art_fix_window;
 
 static bool option_on(u32 index) { return g_flags != NULL && index != 0u && g_flags[index] != 0u; }
@@ -137,9 +211,10 @@ static u32 hook_hd_triforce(CPUState* cpu) {
 
 static u32 native_hook(CPUState* cpu, u32 id) {
     // The first call of each hook is logged: it shows a setting's code ran.
-    static u32 seen;
-    if (id < 32u && (seen & (1u << id)) == 0u) {
-        seen |= 1u << id;
+    static u64 seen[2];
+    if (id < 128u &&
+        (seen[id / 64u] & ((u64)1u << (id % 64u))) == 0u) {
+        seen[id / 64u] |= (u64)1u << (id % 64u);
         fprintf(stderr, "[options] hook %u first ran at pc=0x%08X\n", id, cpu->pc);
     }
     switch (id) {
@@ -292,7 +367,13 @@ static bool named(const char* list, const char* name, bool* on) {
     return found;
 }
 
-void bluewake_game_options_enable(void* lib, CPUState* cpu, bool mod_enabled, BluewakeArtFixWindowFn art_fix_window) {
+// `art_fix_window` is NULL unless the art fixes are on.
+bool bluewake_game_options_enable(void* lib, CPUState* cpu, bool mod_enabled,
+                                  bool coop_enabled,
+                                  BlueWakeCoopDrawPostFn coop_draw_post,
+                                  BlueWakeCoopCalcBypassFn coop_calc_bypass,
+                                  BlueWakeCoopLifecycleFn coop_lifecycle,
+                                  BluewakeArtFixWindowFn art_fix_window) {
     typedef volatile unsigned char* (*FlagsFn)(void);
     typedef void (*SetHookFn)(NativeHookFn);
     typedef u32 (*CountFn)(void);
@@ -303,11 +384,17 @@ void bluewake_game_options_enable(void* lib, CPUState* cpu, bool mod_enabled, Bl
     OptionFn option = (OptionFn)dlsym(lib, "bluewake_composite_option");
     WritesFn writes = (WritesFn)dlsym(lib, "bluewake_composite_option_writes");
     const u32 options = count ? count() : 0u;
-    if (flags == NULL || set_hook == NULL || option == NULL || options == 0u)
-        return;
+    if (flags == NULL || set_hook == NULL || option == NULL || options == 0u) {
+        if (coop_enabled)
+            fprintf(stderr, "[coop-hooks] ERROR: compiled game has no option-hook interface\n");
+        return !coop_enabled;
+    }
     g_flags = flags();
     g_option = option;
     g_cpu = cpu;
+    g_coop_draw_post = coop_draw_post;
+    g_coop_calc_bypass = coop_calc_bypass;
+    g_coop_lifecycle = coop_lifecycle;
     g_art_fix_window = art_fix_window;
     set_hook(native_hook);
 

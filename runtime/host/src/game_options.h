@@ -26,8 +26,14 @@ typedef u32 (*BlueWakeCoopLifecycleFn)(CPUState* cpu, u32 hook_id);
 typedef u32 (*BluewakeArtFixWindowFn)(u32 address);
 
 // At boot, after the mods are enabled and before the first dispatch.
-// `art_fix_window` is NULL unless the art fixes are on.
-void bluewake_game_options_enable(void* lib, CPUState* cpu, bool mod_enabled, BluewakeArtFixWindowFn art_fix_window);
+// `art_fix_window` is NULL unless the art fixes are on. Co-op's callbacks are
+// used only when `coop_enabled`; false means the co-op hooks refused to run.
+bool bluewake_game_options_enable(void* lib, CPUState* cpu, bool mod_enabled,
+                                  bool coop_enabled,
+                                  BlueWakeCoopDrawPostFn coop_draw_post,
+                                  BlueWakeCoopCalcBypassFn coop_calc_bypass,
+                                  BlueWakeCoopLifecycleFn coop_lifecycle,
+                                  BluewakeArtFixWindowFn art_fix_window);
 // Once per retrace.
 void bluewake_game_options_retrace(CPUState* cpu);
 // A save state was loaded: instant text looks for the messages again
