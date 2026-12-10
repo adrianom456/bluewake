@@ -66,7 +66,15 @@ bool bluewake_edge_address_requires_host(u32 address, u32 module1_raw_base) {
 bool bluewake_edge_observation_requires_host(u32 canonical_address) {
     if (!bluewake_edge_maybe_intercept(canonical_address))
         return false;
+    return bluewake_edge_address_requires_host_prefiltered(
+        address, module1_raw_base);
+}
+
+bool bluewake_edge_observation_requires_host_prefiltered(
+    u32 canonical_address) {
     switch (canonical_address) {
+    case 0x80012D78u: // mDoExt_McaMorf::setAnm: capture KAMOME clip IDs.
+        return true;
     case 0x81E01B88u:
     case 0x81E01BA4u:
     case 0x802315A8u:
@@ -105,6 +113,13 @@ bool bluewake_edge_observation_requires_host(u32 canonical_address) {
     default:
         return false;
     }
+}
+
+bool bluewake_edge_observation_requires_host(u32 canonical_address) {
+    if (!bluewake_edge_maybe_intercept(canonical_address))
+        return false;
+    return bluewake_edge_observation_requires_host_prefiltered(
+        canonical_address);
 }
 
 // bluewake_edge_requires_host is defined in the header: it runs once per block

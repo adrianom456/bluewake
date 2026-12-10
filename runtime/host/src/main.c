@@ -56,6 +56,32 @@
 #include "pad_event_schedule.h"
 #include "pad_waypoint.h"
 #include "pad_wire.h"
+#include "coop_actor_input.h"
+#include "coop_carry_binding.h"
+#include "coop_render_clone.h"
+#include "coop_ship_binding.h"
+#include "coop_ship_visual.h"
+#include "coop_actor_animation.h"
+#include "coop_actor_index.h"
+#include "coop_actor_cache_index.h"
+#include "coop_runtime_identity_index.h"
+#include "coop_actor_lifecycle.h"
+#include "coop_actor_birth.h"
+#include "coop_actor_parent.h"
+#include "coop_actor_transform.h"
+#include "coop_placed_replica_index.h"
+#include "coop_visual_refresh_cache.h"
+#include "coop_enemy_death.h"
+#include "coop_crab_effect.h"
+#include "coop_client.h"
+#include "coop_identity.h"
+#include "coop_pickup_state.h"
+#include "coop_tbox_reward.h"
+#include "coop_pending_key_receipts.h"
+#include "coop_world_state.h"
+#include "coop_save_progress.h"
+#include "coop_door_spends.h"
+#include "coop_tick_perf.h"
 #include "rel_scratch_allocator.h"
 #include "return_census.h"
 #include "scheduler_contract.h"
@@ -80,6 +106,7 @@
 #include <string.h>
 #include <strings.h>
 #include <time.h>
+#include <math.h>
 #include <pthread.h>
 #include <unistd.h>
 #if defined(__APPLE__)
@@ -120,6 +147,8 @@ typedef struct BlueWakeRelData {
 } BlueWakeRelData;
 typedef const BlueWakeRelData* (*GetRelDataFn)(u32* count);
 typedef struct BlueWakeRelAlias {
+    u32 module_id;
+    u32 section_index;
     u32 raw_start;
     u32 raw_end;
     u32 linked_start;
@@ -133,11 +162,291 @@ typedef struct BlueWakeRelSlot {
 
 #define BLUEWAKE_MAX_REL_ALIASES 512u
 #define BLUEWAKE_MAX_REL_SLOTS 512u
+
+static u32 host_coop_door_actor_size(u16 profile) {
+    if (profile == BLUEWAKE_COOP_DOOR10_PROFILE)
+        return 0x30Cu;
+    if (profile == BLUEWAKE_COOP_DOOR12_PROFILE)
+        return 0x2E8u;
+    if (profile == BLUEWAKE_COOP_KDDOOR_PROFILE)
+        return 0x950u;
+    return 0u;
+}
+
+static u32 host_coop_door_key_enabled_offset(u16 profile) {
+    if (profile == BLUEWAKE_COOP_DOOR10_PROFILE)
+        return 0x308u;
+    if (profile == BLUEWAKE_COOP_DOOR12_PROFILE)
+        return 0x2E4u;
+    if (profile == BLUEWAKE_COOP_KDDOOR_PROFILE)
+        return 0x310u;
+    return UINT32_MAX;
+}
+
+static u16 host_coop_door_set_key_module(u16 profile) {
+    if (profile == BLUEWAKE_COOP_DOOR10_PROFILE)
+        return BLUEWAKE_COOP_DOOR10_SET_KEY_MODULE;
+    if (profile == BLUEWAKE_COOP_DOOR12_PROFILE)
+        return BLUEWAKE_COOP_DOOR12_SET_KEY_MODULE;
+    if (profile == BLUEWAKE_COOP_KDDOOR_PROFILE)
+        return BLUEWAKE_COOP_KDDOOR_SET_KEY_MODULE;
+    return 0u;
+}
+
+static u32 host_coop_door_set_key_offset(u16 profile) {
+    if (profile == BLUEWAKE_COOP_DOOR10_PROFILE)
+        return BLUEWAKE_COOP_DOOR10_SET_KEY_TEXT_OFFSET;
+    if (profile == BLUEWAKE_COOP_DOOR12_PROFILE)
+        return BLUEWAKE_COOP_DOOR12_SET_KEY_TEXT_OFFSET;
+    if (profile == BLUEWAKE_COOP_KDDOOR_PROFILE)
+        return BLUEWAKE_COOP_KDDOOR_SET_KEY_TEXT_OFFSET;
+    return 0u;
+}
+
 static BlueWakeRelAlias g_rel_aliases[BLUEWAKE_MAX_REL_ALIASES];
 static u32 g_rel_alias_count;
 static u32 g_rel_alias_raw_min = ~0u;
 static u32 g_rel_alias_raw_max;
 static u32 g_module1_raw_base;
+static u32 g_coop_kamome_anm_init_pc;
+static u32 g_coop_kamome_pos_move_pc;
+static u32 g_coop_kamome_draw_pc;
+static u32 g_coop_kamome_text_start;
+static u32 g_coop_kamome_draw_pc_reports[32];
+static u32 g_coop_kamome_draw_pc_report_count;
+static u32 g_coop_kamome_module_id;
+static u32 g_coop_kn_anm_init_pc;
+static u32 g_coop_kn_module_id;
+static u32 g_coop_kn_reconcile_actor;
+static u32 g_coop_kn_reconcile_frame_bits;
+static bool g_coop_kn_reconcile_frame_valid;
+static u32 g_coop_kn_reconcile_reports;
+static u32 g_coop_nz_module_id;
+static u32 g_coop_nz_reconcile_actor;
+static u32 g_coop_nz_reconcile_frame_bits;
+static bool g_coop_nz_reconcile_frame_valid;
+static u32 g_coop_nz_reconcile_reports;
+static u32 g_coop_movebox_module_id;
+static u32 g_coop_movebox_module_control;
+static u32 g_coop_kb_normal_move_target_pc;
+static u32 g_coop_kb_pl_attack_hit_check_pc;
+static u32 g_coop_bk_damage_check_pc;
+static u32 g_coop_bk_damage_check_raw_pc;
+static u32 g_coop_bk_anm_init_pc;
+static u32 g_coop_bk_module_id;
+static u32 g_coop_bokoblin_reconcile_actor;
+static u32 g_coop_bokoblin_reconcile_frame_bits;
+static bool g_coop_bokoblin_reconcile_frame_valid;
+static u32 g_coop_bokoblin_reconcile_reports;
+static u32 g_coop_kb_anm_init_pc;
+static u32 g_coop_kb_module_id;
+static u32 g_coop_kb_all_anger_bss;
+static u32 g_coop_kb_target_trace_reports;
+static u32 g_coop_kb_hit_trace_reports;
+static u32 g_coop_kb_animation_trace_reports;
+static bool g_coop_pig_anim_trace_enabled;
+static u32 g_coop_st_body_anm_init_pc;
+static u32 g_coop_st_head_anm_init_pc;
+static u32 g_coop_st_module_id;
+typedef struct BlueWakeCoopStalfosAnimationCacheEntry {
+    u32 actor;
+    u8 body_clip;
+    u8 body_loop_mode;
+    s8 body_speed_q4_4;
+    u8 body_morph_frames;
+    u8 head_clip;
+    u8 head_loop_mode;
+    s8 head_speed_q4_4;
+    u8 head_morph_frames;
+    bool body_valid;
+    bool head_valid;
+} BlueWakeCoopStalfosAnimationCacheEntry;
+static BlueWakeCoopStalfosAnimationCacheEntry
+    g_coop_stalfos_animation_cache[BLUEWAKE_COOP_ACTOR_MAX_ENTITIES];
+static u32 g_coop_stalfos_animation_cache_next;
+static u32 g_coop_stalfos_reconcile_actor;
+static u32 g_coop_stalfos_reconcile_frame_bits;
+static u32 g_coop_stalfos_reconcile_head_frame_bits;
+static bool g_coop_stalfos_reconcile_frame_valid;
+static u32 g_coop_stalfos_reconcile_reports;
+typedef struct BlueWakeCoopPigAnimationCacheEntry {
+    u32 actor;
+    u16 clip;
+    u8 loop_mode;
+    s8 speed_q4_4;
+    u8 morph_frames;
+    s16 aux_clip;
+} BlueWakeCoopPigAnimationCacheEntry;
+static BlueWakeCoopPigAnimationCacheEntry
+    g_coop_pig_animation_cache[BLUEWAKE_COOP_ACTOR_MAX_ENTITIES];
+static u32 g_coop_pig_animation_cache_next;
+static u32 g_coop_pig_reconcile_actor;
+static u16 g_coop_pig_reconcile_clip;
+static u32 g_coop_pig_reconcile_frame_bits;
+static bool g_coop_pig_reconcile_frame_valid;
+static u32 g_coop_pig_reconcile_reports;
+static u32 g_coop_kamome_anm_probe_reports;
+static bool g_coop_kamome_anim_trace_enabled;
+static u32 g_coop_wildlife_source_trace_reports;
+static u32 g_coop_wildlife_apply_trace_reports;
+static u32 g_coop_crab_source_trace_reports;
+static u32 g_coop_crab_apply_trace_reports;
+static u32 g_coop_crab_lookup_trace_reports;
+static u32 g_coop_crab_frame_trace_reports;
+static u32 g_coop_crab_execute_trace_processes[16];
+static u32 g_coop_crab_execute_trace_count;
+static u32 g_coop_kamome_target_trace_reports;
+static u32 g_coop_kamome_reconcile_actor;
+static uint32_t g_coop_kamome_reconcile_frame_bits;
+static bool g_coop_kamome_reconcile_frame_valid;
+static u32 g_coop_kamome_reconcile_reports;
+static u32 g_coop_kamome_set_anm_reports;
+static u32 g_coop_kamome_set_anm_capture_reports;
+static u32 g_coop_kamome_animation_state_reports;
+static u32 g_coop_armos_anm_init_pc;
+static u32 g_coop_armos_module_id;
+static u32 g_coop_armos_anm_probe_reports;
+static bool g_coop_armos_anim_trace_enabled;
+static u32 g_coop_armos_reconcile_actor;
+static u32 g_coop_armos_reconcile_frame_bits;
+static bool g_coop_armos_reconcile_frame_valid;
+static u32 g_coop_armos_reconcile_reports;
+static u32 g_coop_redead_reconcile_actor;
+static u8 g_coop_redead_reconcile_mode;
+static u64 g_coop_redead_death_actor_id;
+static u32 g_coop_redead_death_actor;
+static u32 g_coop_redead_reconcile_reports;
+static u64 g_coop_chuchu_death_actor_id;
+static u32 g_coop_chuchu_death_actor;
+static u32 g_coop_chuchu_death_morf;
+static u32 g_coop_chuchu_death_frame_bits;
+static bool g_coop_chuchu_death_frame_valid;
+static u32 g_coop_chuchu_death_reports;
+static u32 g_coop_moblin_anm_init_pc;
+static u32 g_coop_moblin_module_id;
+static u32 g_coop_darknut_anm_init_pc;
+static u32 g_coop_darknut_tate_anm_init_pc;
+static u32 g_coop_darknut_yoroi_anm_init_pc;
+static u32 g_coop_darknut_module_id;
+static u8 g_coop_darknut_init_pc_probe_reports[3];
+static u32 g_coop_darknut_text_start;
+static u32 g_coop_darknut_text_end;
+static u8 g_coop_darknut_module_pc_probe_reports;
+static u32 g_coop_moblin_anm_probe_reports;
+static bool g_coop_moblin_anim_trace_enabled;
+static u32 g_coop_moblin_reconcile_actor;
+static u32 g_coop_moblin_reconcile_frame_bits;
+static u32 g_coop_moblin_reconcile_morf;
+static u32 g_coop_moblin_reconcile_return_pc;
+static bool g_coop_moblin_reconcile_frame_valid;
+static u32 g_coop_moblin_reconcile_reports;
+static u32 g_coop_darknut_reconcile_actor;
+static u32 g_coop_darknut_reconcile_frame_bits;
+static u8 g_coop_darknut_reconcile_component;
+static bool g_coop_darknut_reconcile_frame_valid;
+static u32 g_coop_darknut_reconcile_reports;
+static u32 g_coop_moblin_visual_update_count;
+static u32 g_coop_wizzrobe_anm_init_pc;
+static u32 g_coop_wizzrobe_module_id;
+static u32 g_coop_wizzrobe_anm_probe_reports;
+static bool g_coop_wizzrobe_anim_trace_enabled;
+static u32 g_coop_wizzrobe_reconcile_actor;
+static u32 g_coop_wizzrobe_reconcile_frame_bits;
+static bool g_coop_wizzrobe_reconcile_frame_valid;
+static u32 g_coop_wizzrobe_reconcile_reports;
+static u32 g_coop_moblin_eye_reconcile_actor;
+static u32 g_coop_moblin_eye_reconcile_return_pc;
+static u8 g_coop_moblin_eye_reconcile_frame;
+static u8 g_coop_moblin_eye_reconcile_active;
+static u8 g_coop_moblin_eye_reconcile_max_frame;
+static u8 g_coop_moblin_eye_reconcile_timer;
+static u32 g_coop_moblin_eye_reconcile_reports;
+typedef struct BlueWakeCoopKamomeAnimationCacheEntry {
+    // morf is a process-local cache key only; it is never serialized. setAnm
+    // exposes this key, not its owning KAMOME actor. Bind the pending entry to
+    // the stable co-op actor ID when next snapshotted, preventing a recycled
+    // morf address from inheriting the previous bird's animation.
+    u32 morf;
+    u64 actor_id;
+    u16 clip;
+    u8 loop_mode;
+    s8 speed_q4_4;
+    u8 morph_frames;
+    u8 sound_animation;
+} BlueWakeCoopKamomeAnimationCacheEntry;
+typedef struct BlueWakeCoopCrabAnimationCacheEntry {
+    u32 actor;
+    u16 clip;
+    s8 speed_q4_4;
+} BlueWakeCoopCrabAnimationCacheEntry;
+typedef struct BlueWakeCoopRatAnimationCacheEntry {
+    u32 actor;
+    u16 clip;
+    u8 loop_mode;
+    u32 morph_bits;
+    u32 speed_bits;
+} BlueWakeCoopRatAnimationCacheEntry;
+static BlueWakeCoopRatAnimationCacheEntry
+    g_coop_rat_animation_cache[BLUEWAKE_COOP_ACTOR_MAX_ENTITIES];
+static u32 g_coop_rat_animation_cache_next;
+static BlueWakeCoopCrabAnimationCacheEntry
+    g_coop_crab_animation_cache[BLUEWAKE_COOP_ACTOR_MAX_ENTITIES];
+static u32 g_coop_crab_animation_cache_next;
+static BlueWakeCoopKamomeAnimationCacheEntry
+    g_coop_kamome_animation_cache[BLUEWAKE_COOP_ACTOR_MAX_ENTITIES];
+static u32 g_coop_kamome_animation_cache_next;
+typedef struct BlueWakeCoopArmosAnimationCacheEntry {
+    u32 actor;
+    u16 clip;
+    u8 loop_mode;
+    s8 speed_q4_4;
+    u8 morph_frames;
+} BlueWakeCoopArmosAnimationCacheEntry;
+static BlueWakeCoopArmosAnimationCacheEntry
+    g_coop_armos_animation_cache[BLUEWAKE_COOP_ACTOR_MAX_ENTITIES];
+static u32 g_coop_armos_animation_cache_next;
+typedef struct BlueWakeCoopMoblinAnimationCacheEntry {
+    u32 actor;
+    u16 clip;
+    u8 loop_mode;
+    s8 speed_q4_4;
+    u8 morph_frames;
+    bool eye_texture_initialized;
+} BlueWakeCoopMoblinAnimationCacheEntry;
+static BlueWakeCoopMoblinAnimationCacheEntry
+    g_coop_moblin_animation_cache[BLUEWAKE_COOP_ACTOR_MAX_ENTITIES];
+static u32 g_coop_moblin_animation_cache_next;
+typedef struct BlueWakeCoopDarknutAnimationCacheEntry {
+    u32 actor;
+    u16 clip;
+    u8 loop_mode;
+    s8 speed_q4_4;
+    u8 morph_frames;
+} BlueWakeCoopDarknutAnimationCacheEntry;
+static BlueWakeCoopDarknutAnimationCacheEntry
+    g_coop_darknut_animation_cache[BLUEWAKE_COOP_ACTOR_MAX_ENTITIES];
+static u32 g_coop_darknut_animation_cache_next;
+static BlueWakeCoopDarknutAnimationCacheEntry
+    g_coop_darknut_shield_animation_cache[BLUEWAKE_COOP_ACTOR_MAX_ENTITIES];
+static u32 g_coop_darknut_shield_animation_cache_next;
+static BlueWakeCoopDarknutAnimationCacheEntry
+    g_coop_darknut_armor_animation_cache[BLUEWAKE_COOP_ACTOR_MAX_ENTITIES];
+static u32 g_coop_darknut_armor_animation_cache_next;
+// Preserve the authoritative clip applied to a local remote-actor replica.
+// The retail init hook may not be observed at the same local REL entry PC,
+// so the receiver must seed its pointer-keyed cache from the accepted packet.
+static BlueWakeCoopDarknutAnimationCacheEntry
+    g_coop_darknut_reconcile_animation;
+typedef struct BlueWakeCoopWizzrobeAnimationCacheEntry {
+    u32 actor;
+    u16 clip;
+    u8 loop_mode;
+    s8 speed_q4_4;
+    u8 morph_frames;
+} BlueWakeCoopWizzrobeAnimationCacheEntry;
+static BlueWakeCoopWizzrobeAnimationCacheEntry
+    g_coop_wizzrobe_animation_cache[BLUEWAKE_COOP_ACTOR_MAX_ENTITIES];
+static u32 g_coop_wizzrobe_animation_cache_next;
 static GuestAliasAddSharedFn g_module_alias_add_shared;
 static bool g_module336_bss_alias_installed;
 static BlueWakeRelSlot g_rel_slots[BLUEWAKE_MAX_REL_SLOTS];
@@ -211,6 +520,17 @@ static bool host_add_shared_guest_alias(u32 linked_start, u32 size,
 #define BLUEWAKE_LINKED_RAM_SIZE BLUEWAKE_MODULE_MEM1_SIZE
 #define BLUEWAKE_DYNAMIC_SCRATCH_BASE 0x81820000u
 #define BLUEWAKE_DYNAMIC_SCRATCH_LIMIT 0x81F80000u
+#define BLUEWAKE_COOP_EXRAM_BASE 0x90000000u
+#define BLUEWAKE_COOP_EXRAM_SIZE 0x00800000u
+#define BLUEWAKE_COOP_EXT_HEAP_OBJECT BLUEWAKE_COOP_EXRAM_BASE
+#define BLUEWAKE_COOP_EXT_HEAP_DATA (BLUEWAKE_COOP_EXRAM_BASE + 0x90u)
+#define BLUEWAKE_COOP_EXT_HEAP_END \
+    (BLUEWAKE_COOP_EXRAM_BASE + BLUEWAKE_COOP_EXRAM_SIZE)
+#define BLUEWAKE_GUEST_JKR_EXP_HEAP_CTOR 0x802B1728u
+
+// ExRAM is a separate guest address space in GXRuntime, so this 8 MiB
+// co-op arena cannot alias MEM1, linked REL storage, or raw REL scratch.
+static _Alignas(4096) u8 g_coop_actor_exram[BLUEWAKE_COOP_EXRAM_SIZE];
 
 // Minimal DSP/ARAM control-register handshake needed by __OSInitAudioSystem.
 // The full audio engine remains a later P5 subsystem; this state models only
@@ -278,6 +598,926 @@ static DolInterrupts g_interrupts;
 static DolSiDevice g_si;
 static DolPadState g_virtual_pad[4];
 static bool g_live_pad_enabled;
+static bool g_aurora_renderer_enabled;
+static bool g_pad_clear_default_in_play;
+static bool g_pad_clear_default_reported;
+static bool g_coop_enabled;
+static BlueWakeCoopRemoteCarryCullState g_coop_remote_carry_cull_state;
+static bool g_coop_beedle_points_baseline_valid;
+static u8 g_coop_beedle_points_previous;
+static bool g_coop_simulator_mode;
+static bool g_coop_player_actor_publishing;
+static bool g_coop_test_shared_tbox_open;
+static bool g_coop_test_shared_tbox_open_applied;
+static bool g_coop_test_shared_door_inject;
+static bool g_coop_test_shared_door_physical;
+static bool g_coop_test_shared_door_injected;
+static u8 g_coop_test_shared_door_slot;
+static bool g_coop_test_shared_door_trace;
+static bool g_coop_test_shared_door_reported;
+static bool g_coop_test_door_a_armed;
+static bool g_coop_test_door_a_triggered;
+static u64 g_coop_test_door_a_until_retrace;
+static unsigned g_coop_test_shared_door_actor_reports;
+static u64 g_coop_test_shared_door_trace_retrace;
+// Captured retail door selections remain bounded until a matching key delta
+// confirms them; confirmed entries retry their one event until queued.
+static BlueWakeCoopDoorSpends g_coop_door_spends;
+static bool g_coop_test_player_position_checked;
+static bool g_coop_test_player_position_valid;
+static bool g_coop_test_player_position_applied;
+static bool g_coop_test_player_position_stop_on_room_change;
+static bool g_coop_test_player_position_room_change_reported;
+static int8_t g_coop_test_player_position_initial_room = -1;
+static bool g_coop_test_moblin_combat;
+static bool g_coop_test_moblin_spear;
+static bool g_coop_trace_moblin_spear;
+static uint64_t g_coop_test_moblin_spear_target_id;
+static u64 g_coop_test_player_position_hold_until_retrace;
+static u64 g_coop_test_player_position_hold_duration_retraces;
+static bool g_coop_test_remote_boat_aim_calibrated;
+static float g_coop_test_remote_boat_aim_correction[2];
+static bool g_coop_test_player_fall_init_pending;
+static u32 g_coop_test_player_fall_init_actor;
+static bool g_coop_test_remote_boat_a_edge_waiting_admission;
+static bool g_coop_test_remote_boat_a_edge_saw_control_lock;
+static u32 g_coop_test_remote_boat_a_edge_actor;
+static u64 g_coop_test_remote_boat_a_edge_deadline;
+static u64 g_coop_test_remote_boat_jump_start_retrace;
+static u64 g_coop_test_remote_boat_jump_until_retrace;
+static u64 g_coop_test_player_position_after_retrace;
+static uint8_t g_coop_test_player_position_stage[
+    BLUEWAKE_COOP_STAGE_NAME_SIZE];
+static uint32_t g_coop_test_player_position_bits[3];
+static int16_t g_coop_test_player_yaw;
+static uint8_t g_coop_test_player_position_slot;
+static uint8_t g_coop_test_player_near_ship_owner;
+static bool g_coop_test_player_near_own_ship;
+static bool g_coop_test_tbox_trace;
+static unsigned g_coop_test_shared_tbox_probe_reports;
+static unsigned g_coop_test_tbox_trace_reports;
+static unsigned g_coop_test_tbox_trace_hook_reports;
+static unsigned g_coop_test_tbox_reward_reports;
+static unsigned g_coop_test_tbox_completion_reports;
+static BlueWakeCoopPendingKeyReceipts g_coop_pending_tbox_small_key_receipts;
+// fopAc_Execute brackets an actor's action callback. The reward-create hook
+// runs inside that callback, so this captures the TBOX currently requesting
+// its treasure without putting guest pointers on the network.
+static u32 g_coop_executing_actor;
+#define BLUEWAKE_COOP_ACTOR_EXECUTE_FRAME_CAPACITY 128u
+typedef struct BlueWakeCoopActorExecuteFrame {
+    u32 stack_pointer;
+    u32 actor;
+    bool active;
+} BlueWakeCoopActorExecuteFrame;
+static BlueWakeCoopActorExecuteFrame g_coop_actor_execute_frames[
+    BLUEWAKE_COOP_ACTOR_EXECUTE_FRAME_CAPACITY];
+static u32 g_coop_actor_execute_frame_replacement;
+static u64 g_coop_actor_execute_scope_trace_retrace;
+static u64 g_coop_last_local_link_spawn_retry_retrace;
+static bool g_coop_have_local_link_spawn_retry_retrace;
+
+// Hooks 30/31 bracket fopAc_Execute. Actors can execute nested actors, so the
+// single g_coop_executing_actor value may name the nested actor at the outer
+// return. The PPC function's prologue/epilogue restore r1 to the same value at
+// those two hooks; retain the actor by that caller stack pointer.
+static void host_coop_actor_execute_frame_begin(CPUState* cpu, u32 actor) {
+    if (cpu == NULL || actor == 0u)
+        return;
+    const u32 stack_pointer = cpu->gpr[1];
+    // Execute frames are 16-byte aligned. This hash spreads
+    // the 0x30-byte DOL frame stride across the small direct-mapped table.
+    const u32 slot = (stack_pointer >> 4u) &
+        (BLUEWAKE_COOP_ACTOR_EXECUTE_FRAME_CAPACITY - 1u);
+    if (g_coop_actor_execute_frames[slot].stack_pointer != stack_pointer &&
+        g_coop_actor_execute_frames[slot].stack_pointer != 0u)
+        ++g_coop_actor_execute_frame_replacement;
+    g_coop_actor_execute_frames[slot].stack_pointer = stack_pointer;
+    g_coop_actor_execute_frames[slot].actor = actor;
+    g_coop_actor_execute_frames[slot].active = true;
+}
+
+static u32 host_coop_actor_execute_frame_return_actor(const CPUState* cpu) {
+    if (cpu == NULL)
+        return 0u;
+    const u32 stack_pointer = cpu->gpr[1];
+    const u32 slot = (stack_pointer >> 4u) &
+        (BLUEWAKE_COOP_ACTOR_EXECUTE_FRAME_CAPACITY - 1u);
+    if (g_coop_actor_execute_frames[slot].stack_pointer != stack_pointer ||
+        !g_coop_actor_execute_frames[slot].active)
+        return 0u;
+    g_coop_actor_execute_frames[slot].active = false;
+    return g_coop_actor_execute_frames[slot].actor;
+}
+
+static u32 host_coop_actor_execute_frame_current_actor(
+    const CPUState* cpu) {
+    if (cpu == NULL)
+        return 0u;
+    const u32 stack_pointer = cpu->gpr[1];
+    u32 best_delta = UINT32_MAX;
+    u32 actor = 0u;
+    for (u32 i = 0u; i < BLUEWAKE_COOP_ACTOR_EXECUTE_FRAME_CAPACITY; ++i) {
+        const BlueWakeCoopActorExecuteFrame* frame =
+            &g_coop_actor_execute_frames[i];
+        if (!frame->active || frame->actor == 0u ||
+            frame->stack_pointer < stack_pointer)
+            continue;
+        const u32 delta = frame->stack_pointer - stack_pointer;
+        if (delta <= 0x10000u && delta < best_delta) {
+            best_delta = delta;
+            actor = frame->actor;
+        }
+    }
+    return actor;
+}
+
+typedef struct BlueWakeCoopStalfosSwitchProof {
+    uint64_t actor_id;
+    uint32_t parameters;
+    int8_t spawn_room;
+    uint8_t stage_name[BLUEWAKE_COOP_STAGE_NAME_SIZE];
+    uint8_t switch_id;
+    uint8_t room;
+    bool valid;
+} BlueWakeCoopStalfosSwitchProof;
+static BlueWakeCoopActorParentMap g_coop_actor_parent_map;
+static bool host_coop_guest_address(CPUState* cpu, u32 address, u32 size);
+static bool host_coop_crab_memory_range(void* context, uint32_t address,
+                                        uint32_t size);
+static uint8_t host_coop_crab_memory_read8(void* context, uint32_t address);
+static uint16_t host_coop_crab_memory_read16(void* context, uint32_t address);
+static uint32_t host_coop_crab_memory_read32(void* context, uint32_t address);
+static void host_coop_crab_memory_write8(void* context, uint32_t address,
+                                         uint8_t value);
+static void host_coop_crab_memory_write16(void* context, uint32_t address,
+                                          uint16_t value);
+static void host_coop_crab_memory_write32(void* context, uint32_t address,
+                                          uint32_t value);
+static BlueWakeCoopStalfosSwitchProof g_coop_stalfos_switch_proofs[64];
+static u32 g_coop_stalfos_switch_proof_cursor;
+
+static void host_coop_stalfos_switch_proof_capture(
+    CPUState* cpu, uint8_t switch_id, uint8_t room) {
+    if (cpu == NULL || switch_id == 0xFFu || switch_id >= 0xF0u ||
+        room >= 64u)
+        return;
+    u32 actor = host_coop_actor_execute_frame_current_actor(cpu);
+    if (actor == 0u || !host_coop_guest_address(cpu, actor, 0x2BCu))
+        return;
+    const uint32_t parent_process = mem_read32(cpu, actor + 0x1CCu);
+    u32 root = actor;
+    if (parent_process != UINT32_MAX) {
+        uint64_t ignored_child_id = 0u;
+        if (!bluewake_coop_actor_parent_resolve_process(
+                &g_coop_actor_parent_map, parent_process, &root,
+                &ignored_child_id) ||
+            !host_coop_guest_address(cpu, root, 0x2BCu) ||
+            mem_read32(cpu, root + 4u) != parent_process)
+            return;
+    }
+    if (mem_read16(cpu, root + 0x0Eu) != BLUEWAKE_COOP_STALFOS_PROFILE ||
+        mem_read32(cpu, root + 0x1CCu) != UINT32_MAX ||
+        mem_read16(cpu, root + 0x1BCu) == UINT16_MAX ||
+        mem_read8(cpu, root + 0x284u) <= 0 ||
+        mem_read8(cpu, root + 0x285u) != 0 ||
+        !host_coop_guest_address(cpu, root + 0x2B8u, 2u) ||
+        (uint8_t)mem_read16(cpu, root + 0x2B8u) != switch_id ||
+        (int8_t)mem_read8(cpu, root + 0x20Au) != (int8_t)room)
+        return;
+
+    uint8_t stage[BLUEWAKE_COOP_STAGE_NAME_SIZE];
+    for (u32 i = 0u; i < BLUEWAKE_COOP_STAGE_NAME_SIZE; ++i)
+        stage[i] = mem_read8(cpu, 0x803C9D3Cu + i);
+    if (!bluewake_coop_stage_name_valid(stage) ||
+        memcmp(stage, "Name", 4u) == 0)
+        return;
+    const uint32_t home[3] = {
+        mem_read32(cpu, root + 0x1D0u),
+        mem_read32(cpu, root + 0x1D4u),
+        mem_read32(cpu, root + 0x1D8u)};
+    const int8_t spawn_room = (int8_t)mem_read8(cpu, root + 0x1E2u);
+    const uint32_t parameters = mem_read32(cpu, root + 0xB0u);
+    const uint64_t actor_id = bluewake_coop_actor_stable_id(
+        stage, spawn_room, BLUEWAKE_COOP_STALFOS_PROFILE, parameters,
+        home, mem_read16(cpu, root + 0x1BCu));
+    if (actor_id == 0u)
+        return;
+    BlueWakeCoopStalfosSwitchProof* proof = NULL;
+    for (u32 i = 0u; i < 64u; ++i) {
+        if (g_coop_stalfos_switch_proofs[i].valid &&
+            g_coop_stalfos_switch_proofs[i].actor_id == actor_id) {
+            proof = &g_coop_stalfos_switch_proofs[i];
+            break;
+        }
+    }
+    if (proof == NULL)
+        proof = &g_coop_stalfos_switch_proofs[
+            g_coop_stalfos_switch_proof_cursor++ % 64u];
+    memset(proof, 0, sizeof(*proof));
+    proof->actor_id = actor_id;
+    proof->parameters = parameters;
+    proof->spawn_room = spawn_room;
+    memcpy(proof->stage_name, stage, sizeof(proof->stage_name));
+    proof->switch_id = switch_id;
+    proof->room = room;
+    proof->valid = true;
+}
+
+static void host_coop_stalfos_switch_proof_apply(
+    BlueWakeCoopActorSnapshot* snapshot) {
+    if (snapshot == NULL || snapshot->profile_name !=
+            BLUEWAKE_COOP_STALFOS_PROFILE || snapshot->actor_id == 0u ||
+        snapshot->runtime_created != 0u || snapshot->parent_is_root == 0u ||
+        snapshot->parent_actor_id != 0u)
+        return;
+    // A save reset can respawn the same placed actor without restarting this
+    // host process. Its stable placement ID is unchanged, so discard a prior
+    // life-cycle's proof when a healthy instance is observed again.
+    if (snapshot->active != 0u && snapshot->max_health > 0 &&
+        snapshot->health > 0) {
+        for (u32 i = 0u; i < 64u; ++i) {
+            if (g_coop_stalfos_switch_proofs[i].valid &&
+                g_coop_stalfos_switch_proofs[i].actor_id ==
+                    snapshot->actor_id) {
+                memset(&g_coop_stalfos_switch_proofs[i], 0,
+                       sizeof(g_coop_stalfos_switch_proofs[i]));
+                break;
+            }
+        }
+        return;
+    }
+    if (snapshot->active != 0u || snapshot->max_health <= 0 ||
+        snapshot->health != 0)
+        return;
+    for (u32 i = 0u; i < 64u; ++i) {
+        const BlueWakeCoopStalfosSwitchProof* proof =
+            &g_coop_stalfos_switch_proofs[i];
+        if (!proof->valid || proof->actor_id != snapshot->actor_id ||
+            proof->parameters != snapshot->parameters ||
+            proof->spawn_room != snapshot->spawn_room ||
+            proof->room != (uint8_t)snapshot->room ||
+            proof->switch_id != (uint8_t)snapshot->spawn_angles[2] ||
+            memcmp(proof->stage_name, snapshot->stage_name,
+                   BLUEWAKE_COOP_STAGE_NAME_SIZE) != 0)
+            continue;
+        snapshot->stalfos_death_switch_proof = 1u;
+        snapshot->stalfos_death_switch_id = proof->switch_id;
+        snapshot->stalfos_death_switch_room = proof->room;
+        return;
+    }
+}
+static BlueWakeCoopTboxRewardTickets g_coop_tbox_reward_tickets;
+static u64 g_coop_test_shared_tbox_due_retrace;
+static u64 g_coop_test_tbox_trace_next_retrace;
+static bool g_coop_actor_spawn_enabled;
+static bool g_coop_render_clones_enabled = true;
+static bool g_coop_actor_trace_enabled;
+static bool g_coop_draw_trace_enabled;
+static bool g_coop_pose_trace_enabled;
+static bool g_coop_link_readiness_trace_enabled;
+static u64 g_coop_link_readiness_trace_last_retrace;
+static unsigned g_coop_link_readiness_trace_reports;
+static bool g_coop_actor_lookup_profile_enabled;
+static bool g_coop_actor_index_profile_enabled;
+static bool g_coop_ship_search_trace_enabled;
+static bool g_coop_carry_trace_enabled;
+static bool g_coop_test_carry_auto_interact;
+static bool g_coop_test_carry_auto_interact_completed;
+static bool g_coop_test_carry_fixture_saw_control_loss;
+static uint64_t g_coop_test_carry_auto_interact_last_press;
+static uint64_t g_coop_test_carry_auto_interact_start;
+static uint64_t g_coop_test_carry_auto_interact_until;
+static bool g_coop_door_transition_trace_enabled;
+static uint32_t g_coop_carry_trace_process_id;
+static uint32_t g_coop_carry_trace_link_process_id;
+static uint32_t g_coop_carry_trace_link_actor;
+static bool g_coop_carry_trace_link_state_reported;
+static uint64_t g_coop_carry_trace_released_actor_id;
+static uint32_t g_coop_carry_trace_released_process_id;
+static uint32_t g_coop_carry_trace_released_reports;
+static uint64_t g_coop_carry_trace_released_next_retrace;
+static uint32_t g_coop_carry_trace_actor_reports;
+static uint32_t g_coop_carry_trace_seen_process_ids[128];
+static uint64_t g_coop_carry_trace_attached_actor_ids[64];
+static uint32_t g_coop_carry_trace_attached_actor_count;
+static uint64_t g_coop_carry_trace_remote_actor_ids[64];
+static uint8_t g_coop_carry_trace_remote_carriers[64];
+static uint32_t g_coop_carry_trace_remote_positions[64][3];
+static uint8_t g_coop_carry_trace_remote_motion_reports[64];
+static uint32_t g_coop_carry_trace_remote_actor_count;
+typedef struct BlueWakeCoopCarryDrawTrace {
+    uint32_t process_id;
+    uint32_t actor;
+    uint32_t model;
+    uint32_t actor_status;
+    uint64_t actor_id;
+    uint64_t last_draw_retrace;
+    uint64_t last_entry_retrace;
+    uint16_t profile_name;
+    uint8_t carrier_player;
+    uint8_t draw_reports;
+    uint8_t entry_reports;
+} BlueWakeCoopCarryDrawTrace;
+static BlueWakeCoopCarryDrawTrace g_coop_carry_model_draw_traces[64];
+static uint32_t g_coop_carry_model_draw_trace_count;
+static bool g_coop_pig_reward_trace_enabled;
+static bool g_coop_progress_key_trace_enabled;
+// These switches are read from the guest-dispatch loop. Cache them during
+// startup instead of calling getenv for every translated instruction.
+static bool g_coop_wildlife_trace_enabled;
+static bool g_coop_beedle_transaction_trace_enabled;
+static bool g_test_bomb_visual_trace_enabled;
+static bool g_test_bomb_visual_env_set;
+static bool g_player_probe_enabled;
+static bool g_coop_combat_trace_env_set;
+static u64 g_coop_progress_key_trace_next_retrace;
+static uint64_t g_coop_door_trace_actor_ids[32];
+static uint8_t g_coop_door_trace_actor_count;
+static bool g_coop_combat_trace_enabled;
+static uint64_t g_coop_combat_trace_link_execute_last[BLUEWAKE_COOP_PLAYERS];
+static bool g_coop_combat_trace_link_input_pending[BLUEWAKE_COOP_PLAYERS];
+static uint64_t g_coop_combat_trace_link_attack_last[BLUEWAKE_COOP_PLAYERS];
+static void host_coop_combat_trace_link_input(
+    u8 player_slot, const BlueWakeCoopInput* input);
+typedef struct BlueWakeCoopCombatTraceEntry {
+    uint64_t actor_id;
+    uint16_t profile_name;
+    int8_t health;
+    bool valid;
+    bool canonical_health_valid;
+    int8_t live_health;
+    bool live_health_valid;
+    uint64_t live_health_retrace;
+    int8_t applied_health;
+    bool applied_health_valid;
+    uint64_t applied_health_retrace;
+    uint64_t authority_trace_retrace;
+} BlueWakeCoopCombatTraceEntry;
+static BlueWakeCoopCombatTraceEntry
+    g_coop_combat_trace_entries[BLUEWAKE_COOP_ACTOR_MAX_ENTITIES];
+static uint16_t g_coop_combat_trace_replacement;
+static bool g_coop_actor_system_heap;
+static bool g_coop_actor_expanded_heap;
+static bool g_coop_actor_extended_heap;
+static bool g_coop_actor_extended_heap_ready;
+static u32 g_coop_local_player;
+static u32 g_coop_local_ship_actor;
+static bool g_coop_local_ship_spawn_spacing_applied;
+static bool g_coop_local_ship_early_overlap_nudge_applied;
+static bool g_coop_sail_init_pending[BLUEWAKE_COOP_PLAYERS];
+static bool g_coop_sail_ship_execute_pending[BLUEWAKE_COOP_PLAYERS];
+static u32 g_coop_remote_ship_collision_actor[BLUEWAKE_COOP_PLAYERS];
+static u64 g_coop_remote_ship_collision_retrace[BLUEWAKE_COOP_PLAYERS];
+static u32 g_coop_remote_ship_collision_pending_actor;
+static u8 g_coop_remote_ship_collision_pending_owner = 0xFFu;
+static u8 g_coop_remote_ship_collision_pending_cylinder;
+static u32 g_coop_remote_pig_collision_actors[BLUEWAKE_COOP_ACTOR_MAX_ENTITIES];
+static u64 g_coop_remote_pig_collision_retraces[BLUEWAKE_COOP_ACTOR_MAX_ENTITIES];
+static u32 g_coop_remote_pig_collision_pending_actor;
+static u8 g_coop_remote_pig_collision_pending_owner = 0xFFu;
+static u32 g_coop_remote_pig_hit_pending_actor;
+static uint64_t g_coop_remote_pig_hit_pending_actor_id;
+static uint32_t g_coop_remote_pig_hit_pending_revision;
+static uint8_t g_coop_remote_pig_hit_pending_stage[
+    BLUEWAKE_COOP_STAGE_NAME_SIZE];
+static int8_t g_coop_remote_pig_hit_pending_room;
+static u32 g_coop_remote_pig_hit_pending_process_id;
+static u8 g_coop_remote_pig_hit_pending_attacker_slot = 0xFFu;
+static int8_t g_coop_remote_pig_hit_pending_health;
+static u8 g_coop_remote_pig_hit_pending_behavior;
+static int16_t g_coop_remote_pig_hit_pending_mode;
+static uint64_t g_coop_pig_hit_applied_generation[BLUEWAKE_COOP_PLAYERS];
+static uint64_t g_coop_pig_hit_applied_event[BLUEWAKE_COOP_PLAYERS];
+static u32 g_coop_remote_ship_visual_actor;
+static u32 g_coop_remote_ship_visual_body_morf;
+static u32 g_coop_remote_ship_visual_head_morf;
+static u32 g_coop_remote_ship_visual_body_model;
+static u32 g_coop_remote_ship_visual_head_model;
+static u8 g_coop_remote_ship_visual_owner = 0xFFu;
+static u32 g_coop_remote_ship_visual_updates;
+static u32 g_coop_ship_draw_status_snapshot;
+static bool g_coop_ship_draw_status_overridden;
+static u32 g_coop_ship_draw_actor;
+static u32 g_coop_ship_draw_body_model;
+static u32 g_coop_ship_draw_head_model;
+static u32 g_coop_ship_draw_body_entries;
+static u32 g_coop_ship_draw_head_entries;
+static u32 g_coop_ship_draw_status;
+static u32 g_coop_owned_ship_steer_init_actor;
+static u8 g_coop_owned_ship_steer_init_slot = 0xFFu;
+static u32 g_coop_local_ship_process_id;
+static bool host_coop_is_ship_actor(CPUState* cpu, u32 actor);
+static const BlueWakeCoopActorSnapshot* host_coop_live_ship_snapshot(
+    CPUState* cpu, u32 ship_actor);
+static const BlueWakeCoopActorSnapshot* host_coop_authoritative_actor(
+    CPUState* cpu, u32 actor);
+static bool host_coop_gameplay_stage(CPUState* cpu, char stage_name[9]);
+static bool host_coop_remote_ship_model_fields(
+    CPUState* cpu, u32 actor, u32* body_morf_out, u32* head_morf_out,
+    u32* body_model_out, u32* head_model_out);
+static uint8_t host_coop_local_gameplay_slot(void);
+static bool host_coop_actor_snapshot_matches_local_room(
+    const BlueWakeCoopActorSnapshot* snapshot,
+    const uint8_t stage[BLUEWAKE_COOP_STAGE_NAME_SIZE], int8_t room);
+static void host_coop_capture_local_ship_actor(CPUState* cpu);
+static bool host_coop_control_admitted(CPUState* cpu);
+static bool host_coop_simulator_owner_input_admitted(
+    CPUState* cpu, u32 actor, u8 slot);
+static void guest_read_cstr(CPUState* cpu, u32 address, char* out,
+                            unsigned capacity);
+static bool host_coop_simulator_owner_has_live_ship(
+    CPUState* cpu, u8 owner_player);
+static void host_coop_simulator_refresh_owned_ship_snapshot(CPUState* cpu);
+static bool host_coop_space_local_boat_early(CPUState* cpu, u32 actor);
+static u32 g_coop_ship_trace_actor_pointers[BLUEWAKE_COOP_PLAYERS * 2u];
+static uint8_t g_coop_ship_trace_actor_count;
+static uint64_t g_coop_ship_trace_owner_ids[BLUEWAKE_COOP_PLAYERS];
+static bool g_coop_failed;
+static void host_coop_mark_failed(unsigned line) {
+    if (!g_coop_failed)
+        fprintf(stderr, "[coop-failure] first marked at main.c:%u\n", line);
+    g_coop_failed = true;
+}
+static bool g_coop_have_frame;
+// The headless game records one portable actor snapshot per stable placement
+// during its actor-execute pass. The next retrace publishes this compact list
+// from the game thread; networking remains on the simulator worker.
+static BlueWakeCoopActorSnapshot
+    g_coop_simulator_actors[BLUEWAKE_COOP_ACTOR_MAX_ENTITIES];
+static uint16_t g_coop_simulator_actor_count;
+static uint32_t g_coop_simulator_actor_publish_reports;
+static uint32_t g_coop_simulator_actor_execute_candidates;
+static uint32_t g_coop_simulator_actor_root_candidates;
+static uint32_t g_coop_simulator_actor_child_candidates;
+static uint32_t g_coop_simulator_actor_child_parent_mapped;
+static uint32_t g_coop_simulator_actor_child_identified;
+static uint32_t g_coop_simulator_actor_child_relevant;
+static uint32_t g_coop_simulator_actor_identified;
+static uint32_t g_coop_simulator_actor_relevant;
+static uint64_t g_coop_authoritative_actor_apply_window_retrace;
+static uint32_t g_coop_authoritative_actor_apply_window_count;
+static uint32_t g_coop_authoritative_actor_child_apply_window_count;
+static uint32_t g_coop_authoritative_wizzrobe_apply_window_count;
+static uint32_t g_coop_authoritative_wizzrobe_door_apply_window_count;
+static uint32_t g_coop_authoritative_bokoblin_apply_window_count;
+static uint32_t g_coop_authoritative_moblin_apply_window_count;
+static uint32_t g_coop_authoritative_darknut_apply_window_count;
+static uint32_t g_coop_authoritative_kamome_apply_window_count;
+static BlueWakeCoopTransform g_coop_simulator_local_transform;
+// The preferred slot is configuration (or the auto-follow sentinel). The
+// follow slot is the effective player selected from the current network frame
+// and is used by every simulator gameplay/input ownership hook.
+static uint8_t g_coop_simulator_preferred_slot =
+    BLUEWAKE_COOP_SIMULATOR_SLOT;
+static uint8_t g_coop_simulator_follow_slot = BLUEWAKE_COOP_SIMULATOR_SLOT;
+// These cursors belong to the simulator session, not to a received frame.
+// A poll may retransmit the same queued edge until this shard writes it into
+// the matching Link's native CPAD record and acknowledges it.
+static uint64_t g_coop_simulator_input_event_consumed[
+    BLUEWAKE_COOP_PLAYERS];
+static unsigned char g_coop_simulator_follow_candidate_stage[8];
+static int8_t g_coop_simulator_follow_candidate_room = -1;
+static unsigned g_coop_simulator_follow_stable_frames;
+static uint32_t g_coop_simulator_actor_revision;
+static unsigned g_coop_simulator_actor_overflow_reports;
+static bool g_coop_runtime_actor_sync;
+static BlueWakeCoopRuntimeIdentityTracker g_coop_runtime_identity_tracker;
+static BlueWakeCoopRuntimeIdentityIndex g_coop_runtime_identity_index;
+static uint32_t g_coop_runtime_identity_index_generation;
+static BlueWakeCoopActorRevisionTracker g_coop_actor_revision_tracker;
+static BlueWakeCoopVisualRefreshCache g_coop_stone2_visual_refresh_cache;
+typedef struct BlueWakeCoopCarriedRoomCacheEntry {
+    uint32_t actor;
+    uint32_t process_id;
+    uint64_t actor_id;
+    uint8_t stage[BLUEWAKE_COOP_STAGE_NAME_SIZE];
+    int8_t room;
+    int8_t spawn_room;
+} BlueWakeCoopCarriedRoomCacheEntry;
+static BlueWakeCoopCarriedRoomCacheEntry
+    g_coop_carried_room_cache[BLUEWAKE_COOP_ACTOR_MAX_ENTITIES];
+static uint32_t g_coop_carried_room_cache_next;
+static BlueWakeCoopPendingActors g_coop_actor_pending_registrations;
+static bool g_coop_actor_pending_retry_active;
+static uint32_t g_coop_actor_pending_retries;
+static uint32_t g_coop_actor_pending_resolved;
+static uint32_t g_coop_actor_pending_overflows;
+static uint64_t g_coop_actor_pending_last_retry_retrace;
+static uint64_t g_coop_actor_pending_report_retrace;
+static uint8_t g_coop_actor_parent_stage[BLUEWAKE_COOP_STAGE_NAME_SIZE];
+static bool g_coop_actor_parent_have_stage;
+static uint32_t g_coop_actor_parent_bind_failures;
+static uint64_t g_coop_runtime_identity_last_seen[
+    BLUEWAKE_COOP_RUNTIME_IDENTITY_CAPACITY];
+
+static BlueWakeCoopRuntimeIdentityEntry*
+host_coop_runtime_identity_for_guest(uint32_t guest_actor) {
+    if (guest_actor == 0u)
+        return NULL;
+    if (!g_coop_runtime_identity_index.valid ||
+        g_coop_runtime_identity_index_generation !=
+            g_coop_runtime_identity_tracker.entries_generation) {
+        if (bluewake_coop_runtime_identity_index_build(
+                &g_coop_runtime_identity_index,
+                g_coop_runtime_identity_tracker.entries,
+                g_coop_runtime_identity_tracker.count)) {
+            g_coop_runtime_identity_index_generation =
+                g_coop_runtime_identity_tracker.entries_generation;
+        }
+    }
+    const BlueWakeCoopRuntimeIdentityEntry* indexed =
+        bluewake_coop_runtime_identity_index_find(
+            &g_coop_runtime_identity_index, guest_actor);
+    if (indexed != NULL)
+        return (BlueWakeCoopRuntimeIdentityEntry*)indexed;
+    if (g_coop_runtime_identity_index.valid)
+        return NULL;
+
+    // Index construction rejects duplicate guest pointers. Its fallback must
+    // also reject ambiguity rather than assign the first actor's ownership.
+    if (g_coop_runtime_identity_tracker.count >
+        BLUEWAKE_COOP_RUNTIME_IDENTITY_CAPACITY)
+        return NULL;
+    BlueWakeCoopRuntimeIdentityEntry* match = NULL;
+    for (uint16_t i = 0u;
+         i < g_coop_runtime_identity_tracker.count; ++i) {
+        BlueWakeCoopRuntimeIdentityEntry* entry =
+            &g_coop_runtime_identity_tracker.entries[i];
+        if (entry->guest_actor != guest_actor)
+            continue;
+        if (match != NULL)
+            return NULL;
+        match = entry;
+    }
+    return match;
+}
+
+static BlueWakeCoopRuntimeIdentityEntry*
+host_coop_runtime_identity_for_actor_id(uint64_t actor_id) {
+    if (actor_id == 0u)
+        return NULL;
+    if (!g_coop_runtime_identity_index.valid ||
+        g_coop_runtime_identity_index_generation !=
+            g_coop_runtime_identity_tracker.entries_generation) {
+        if (bluewake_coop_runtime_identity_index_build(
+                &g_coop_runtime_identity_index,
+                g_coop_runtime_identity_tracker.entries,
+                g_coop_runtime_identity_tracker.count)) {
+            g_coop_runtime_identity_index_generation =
+                g_coop_runtime_identity_tracker.entries_generation;
+        }
+    }
+    const BlueWakeCoopRuntimeIdentityEntry* indexed =
+        bluewake_coop_runtime_identity_index_find_actor_id(
+            &g_coop_runtime_identity_index, actor_id);
+    if (indexed != NULL)
+        return (BlueWakeCoopRuntimeIdentityEntry*)indexed;
+    if (g_coop_runtime_identity_index.valid)
+        return NULL;
+
+    // Preserve the fail-closed legacy scan only if the derived index itself
+    // cannot be built; an ambiguous indexed ID must never choose a duplicate.
+    if (g_coop_runtime_identity_tracker.count >
+        BLUEWAKE_COOP_RUNTIME_IDENTITY_CAPACITY)
+        return NULL;
+    BlueWakeCoopRuntimeIdentityEntry* match = NULL;
+    for (uint16_t i = 0u;
+         i < g_coop_runtime_identity_tracker.count; ++i) {
+        BlueWakeCoopRuntimeIdentityEntry* entry =
+            &g_coop_runtime_identity_tracker.entries[i];
+        if (entry->actor_id != actor_id)
+            continue;
+        if (match != NULL)
+            return NULL;
+        match = entry;
+    }
+    return match;
+}
+
+typedef struct BlueWakeCoopRuntimeSpawnEntry {
+    uint64_t actor_id;
+    uint64_t signature_id;
+    uint64_t missing_since_retrace;
+    uint64_t last_server_seen_retrace;
+    uint64_t queued_retrace;
+    uint64_t absent_since_retrace;
+    uint64_t last_probe_retrace;
+    uint64_t parent_bind_retry_retrace;
+    uint32_t process_id;
+    uint32_t probe_output_address;
+    uint16_t spawn_ordinal;
+    uint16_t profile_name;
+    uint8_t owner_player;
+    uint16_t placement_set_id;
+    uint8_t placed_replica;
+    uint8_t attempts;
+    // 0=waiting, 1=create queued, 2=registered/authoritative,
+    // 3=create failed, 4=delete queued, 5=authoritatively deleted,
+    // 6=delete failed, 7=create retry cooldown,
+    // 8=queued network create was retired before actor registration.
+    uint8_t status;
+} BlueWakeCoopRuntimeSpawnEntry;
+static BlueWakeCoopRuntimeSpawnEntry
+    g_coop_runtime_spawn_entries[BLUEWAKE_COOP_ACTOR_MAX_ENTITIES];
+static uint16_t g_coop_runtime_spawn_entry_count;
+static BlueWakeCoopPlacedReplicaIdentity g_coop_placed_replica_identities[
+    BLUEWAKE_COOP_PLACED_REPLICA_CAPACITY];
+static BlueWakeCoopPlacedReplicaIndex g_coop_placed_replica_index;
+static uint32_t g_coop_placed_replica_generation = 1u;
+static uint32_t g_coop_placed_replica_index_generation;
+
+static void host_coop_placed_replica_index_invalidate(void) {
+    ++g_coop_placed_replica_generation;
+    if (g_coop_placed_replica_generation == 0u)
+        g_coop_placed_replica_generation = 1u;
+}
+
+static bool host_coop_placed_replica_index_ensure(void) {
+    if (g_coop_placed_replica_index_generation ==
+        g_coop_placed_replica_generation)
+        return g_coop_placed_replica_index.valid;
+    const bool built = bluewake_coop_placed_replica_index_build(
+        &g_coop_placed_replica_index, g_coop_placed_replica_identities,
+        BLUEWAKE_COOP_PLACED_REPLICA_CAPACITY);
+    g_coop_placed_replica_index_generation =
+        g_coop_placed_replica_generation;
+    return built;
+}
+
+static const BlueWakeCoopPlacedReplicaIdentity*
+host_coop_placed_replica_for_actor(uint32_t guest_actor) {
+    if (guest_actor == 0u)
+        return NULL;
+    if (host_coop_placed_replica_index_ensure())
+        return bluewake_coop_placed_replica_index_find_guest(
+            &g_coop_placed_replica_index, guest_actor);
+    for (size_t i = 0u; i < BLUEWAKE_COOP_PLACED_REPLICA_CAPACITY; ++i) {
+        const BlueWakeCoopPlacedReplicaIdentity* identity =
+            &g_coop_placed_replica_identities[i];
+        if (identity->valid && identity->guest_actor == guest_actor)
+            return identity;
+    }
+    return NULL;
+}
+
+static const BlueWakeCoopPlacedReplicaIdentity*
+host_coop_placed_replica_for_id(uint64_t actor_id) {
+    if (actor_id == 0u)
+        return NULL;
+    if (host_coop_placed_replica_index_ensure())
+        return bluewake_coop_placed_replica_index_find_id(
+            &g_coop_placed_replica_index, actor_id);
+    for (size_t i = 0u; i < BLUEWAKE_COOP_PLACED_REPLICA_CAPACITY; ++i) {
+        const BlueWakeCoopPlacedReplicaIdentity* identity =
+            &g_coop_placed_replica_identities[i];
+        if (identity->valid && identity->actor_id == actor_id)
+            return identity;
+    }
+    return NULL;
+}
+
+static bool host_coop_placed_replica_bind(
+    uint64_t actor_id, uint32_t process_id, uint32_t guest_actor,
+    uint16_t placement_set_id) {
+    if (actor_id == 0u || process_id == 0u || process_id == UINT32_MAX ||
+        guest_actor == 0u || placement_set_id == UINT16_MAX)
+        return false;
+    BlueWakeCoopPlacedReplicaIdentity* available = NULL;
+    for (size_t i = 0u; i < BLUEWAKE_COOP_PLACED_REPLICA_CAPACITY; ++i) {
+        BlueWakeCoopPlacedReplicaIdentity* identity =
+            &g_coop_placed_replica_identities[i];
+        if (identity->valid && identity->actor_id == actor_id)
+            return identity->guest_actor == guest_actor &&
+                identity->process_id == process_id &&
+                identity->placement_set_id == placement_set_id;
+        if (identity->valid && identity->guest_actor == guest_actor)
+            return identity->actor_id == actor_id &&
+                identity->process_id == process_id &&
+                identity->placement_set_id == placement_set_id;
+        if (!identity->valid && available == NULL)
+            available = identity;
+    }
+    if (available == NULL)
+        return false;
+    *available = (BlueWakeCoopPlacedReplicaIdentity){
+        .actor_id = actor_id,
+        .process_id = process_id,
+        .guest_actor = guest_actor,
+        .placement_set_id = placement_set_id,
+        .valid = true,
+    };
+    host_coop_placed_replica_index_invalidate();
+    return true;
+}
+typedef struct BlueWakeCoopRuntimeCreateCall {
+    uint64_t signature_id;
+    uint64_t parent_actor_id;
+    uint32_t guest_stack;
+    uint32_t parent_process_id;
+    uint16_t profile_name;
+    uint8_t owner_player;
+    uint8_t kind;
+    bool active;
+} BlueWakeCoopRuntimeCreateCall;
+static BlueWakeCoopRuntimeCreateCall g_coop_runtime_create_calls[32];
+static uint32_t g_coop_runtime_create_call_reports;
+static BlueWakeCoopActorBirthTickets g_coop_runtime_birth_tickets;
+static uint32_t g_coop_runtime_birth_ticket_reports;
+static uint32_t g_coop_next_runtime_birth_token = 1u;
+static uint32_t g_coop_runtime_birth_bind_reports;
+static uint32_t g_coop_fast_create_name_reports;
+static uint32_t g_coop_fast_untracked_process_ids[32];
+static bool g_coop_fast_untracked_overflow;
+static uint16_t g_coop_runtime_spawn_pending_entry = UINT16_MAX;
+static uint16_t g_coop_authoritative_delete_pending_entry = UINT16_MAX;
+static uint32_t g_coop_placed_kamome_duplicate_native_actor;
+static uint32_t g_coop_placed_kamome_duplicate_native_process_id;
+static uint64_t g_coop_placed_kamome_duplicate_actor_id;
+static uint16_t g_coop_placed_kamome_duplicate_set_id = UINT16_MAX;
+static bool g_coop_shared_item_delete_pending;
+static BlueWakeCoopPickupTxn g_coop_pending_pickups[128];
+static u32 g_coop_guest_call_stage;
+static u32 g_coop_carry_unwind_link;
+static u32 g_coop_carry_unwind_actor;
+static u32 g_coop_carry_unwind_process;
+static u64 g_coop_crab_visual_pending_actor_id;
+static u8 g_coop_crab_visual_pending_kind;
+static BlueWakeCoopCrabVisualEventQueue g_coop_crab_visual_events;
+static u64 g_coop_bomb_visual_connection_generation;
+static u64 g_coop_bomb_visual_actor_ids[256];
+static u8 g_coop_bomb_visual_actor_attempts[256];
+static bool g_coop_bomb_visual_actor_delivered[256];
+typedef struct {
+    uint64_t actor_id;
+    uint64_t expires_retrace;
+    uint8_t kind;
+} CoopBombVisualEventLatch;
+static CoopBombVisualEventLatch g_coop_bomb_visual_event_latches[64];
+static uint8_t g_coop_bomb_visual_event_latch_cursor;
+static u32 g_coop_bomb_visual_actor_id_count;
+static u32 g_coop_bomb_visual_actor_id_cursor;
+static u64 g_coop_bomb_visual_pending_actor_id;
+static u64 g_coop_bomb_visual_pending_generation;
+static u32 g_coop_bomb_visual_pending_actor;
+static u8 g_coop_bomb_visual_pending_kind;
+typedef struct BlueWakeCoopBombVisualSourceEvent {
+    u32 actor;
+    u32 process_id;
+    u8 kind;
+    bool valid;
+    bool consumed;
+} BlueWakeCoopBombVisualSourceEvent;
+static BlueWakeCoopBombVisualSourceEvent g_coop_bomb_visual_source_events[128];
+static u32 g_coop_bomb_visual_source_event_cursor;
+static u32 g_coop_swheavy_reconcile_actor;
+static u32 g_coop_swheavy_reconcile_process;
+static u64 g_coop_swheavy_reconcile_actor_id;
+static u32 g_coop_swheavy_reconcile_revision;
+typedef struct BlueWakeCoopDoorEventRetry {
+    uint64_t actor_id;
+    uint64_t last_attempt_retrace;
+    bool valid;
+} BlueWakeCoopDoorEventRetry;
+static BlueWakeCoopDoorEventRetry g_coop_door_event_retries[
+    BLUEWAKE_COOP_WORLD_MAX_ENTITIES];
+static u32 g_coop_runtime_spawn_saved_actor;
+static u8 g_coop_runtime_spawn_saved_fields[0x2Cu];
+static bool g_coop_runtime_spawn_fields_overridden;
+static uint8_t g_coop_runtime_identity_stage[BLUEWAKE_COOP_STAGE_NAME_SIZE];
+static bool g_coop_runtime_identity_have_stage;
+static unsigned g_coop_runtime_identity_reports;
+static bool g_coop_runtime_identity_match_reported;
+static bool g_coop_have_previous_item_slots;
+static uint8_t g_coop_previous_item_slots[BLUEWAKE_COOP_PROGRESS_ITEM_SLOTS];
+static bool g_coop_have_previous_stage_keys;
+static uint8_t g_coop_previous_stage_keys[BLUEWAKE_COOP_PROGRESS_STAGES];
+static bool g_coop_have_previous_rupees;
+static uint16_t g_coop_previous_rupees;
+static bool g_coop_have_previous_bags;
+static uint8_t g_coop_previous_bag_items[BLUEWAKE_COOP_PROGRESS_BAG_ITEMS];
+static uint8_t g_coop_previous_bag_counts[BLUEWAKE_COOP_PROGRESS_BAG_ITEMS];
+static bool g_coop_have_previous_resources;
+static uint8_t g_coop_previous_resources[BLUEWAKE_COOP_PROGRESS_RESOURCES];
+static uint64_t g_coop_latest_inventory_sequence;
+static uint8_t g_coop_latest_bomb_count;
+typedef struct BlueWakeCoopPendingBombSpend {
+    uint64_t operation_id;
+    uint64_t before_sequence;
+    uint8_t before_count;
+    bool reserved;
+} BlueWakeCoopPendingBombSpend;
+static BlueWakeCoopPendingBombSpend g_coop_pending_bomb_spend;
+typedef struct BlueWakeCoopPendingSwitchObservation {
+    uint8_t stage_name[BLUEWAKE_COOP_STAGE_NAME_SIZE];
+    uint8_t switch_id;
+    uint8_t room;
+    bool valid;
+} BlueWakeCoopPendingSwitchObservation;
+static BlueWakeCoopPendingSwitchObservation g_coop_pending_switch_observation;
+typedef struct BlueWakeCoopTransientSwitchApplied {
+    uint64_t entity_id;
+    uint32_t revision;
+    uint8_t stage_name[BLUEWAKE_COOP_STAGE_NAME_SIZE];
+    int8_t room;
+    bool valid;
+} BlueWakeCoopTransientSwitchApplied;
+static BlueWakeCoopTransientSwitchApplied
+    g_coop_transient_switch_applied[BLUEWAKE_COOP_WORLD_MAX_ENTITIES];
+static uint16_t g_coop_transient_switch_applied_cursor;
+typedef struct BlueWakeCoopMoveboxPathApplied {
+    uint64_t entity_id;
+    uint32_t revision;
+    bool valid;
+} BlueWakeCoopMoveboxPathApplied;
+static BlueWakeCoopMoveboxPathApplied
+    g_coop_movebox_path_applied[BLUEWAKE_COOP_WORLD_MAX_ENTITIES];
+static uint16_t g_coop_movebox_path_applied_cursor;
+typedef struct BlueWakeCoopMoveboxReplicaRefresh {
+    u32 actor;
+    u32 process_id;
+    u64 actor_id;
+    BlueWakeCoopActorSnapshot state;
+    bool valid;
+} BlueWakeCoopMoveboxReplicaRefresh;
+static BlueWakeCoopMoveboxReplicaRefresh
+    g_coop_movebox_replica_refreshes[32];
+static u8 g_coop_movebox_replica_refresh_cursor;
+static u32 g_coop_movebox_refresh_pending_actor;
+static u32 g_coop_movebox_refresh_pending_process;
+static u64 g_coop_movebox_refresh_pending_id;
+static u32 g_coop_movebox_refresh_pending_revision;
+static BlueWakeCoopActorSnapshot g_coop_movebox_refresh_pending_state;
+static unsigned g_coop_movebox_refresh_reports;
+static unsigned g_coop_movebox_refresh_hook_reports;
+static u32 g_coop_item_visual_pending_actor;
+static u32 g_coop_item_visual_pending_process;
+static u64 g_coop_item_visual_pending_id;
+static u32 g_coop_item_pickup_pending_actor;
+static u32 g_coop_item_pickup_pending_process;
+static u64 g_coop_item_pickup_pending_id;
+static unsigned g_coop_item_visual_refresh_reports;
+static u64 g_coop_item_visual_last_trace_retrace;
+static u32 host_coop_remote_item_pickup_begin(
+    CPUState* cpu, u32 actor,
+    const BlueWakeCoopActorSnapshot* snapshot);
+static uint16_t g_coop_transient_switch_pending_index = UINT16_MAX;
+static uint64_t g_coop_transient_switch_pending_entity;
+static uint32_t g_coop_transient_switch_pending_revision;
+static uint32_t g_coop_transient_switch_pending_parameters;
+static uint8_t g_coop_transient_switch_pending_value;
+static uint8_t g_coop_transient_switch_pending_stage[
+    BLUEWAKE_COOP_STAGE_NAME_SIZE];
+static int8_t g_coop_transient_switch_pending_room;
+static bool g_coop_applying_authoritative_switch;
+static unsigned g_coop_switch_observation_reports;
+static u64 g_coop_host_retrace;
+static u64 g_coop_state_report_retrace;
+static u64 g_coop_control_last_retrace = UINT64_MAX;
+static u8 g_coop_control_ready_retraces;
+static bool g_coop_local_spawn_spacing_applied;
+static u64 g_coop_control_probe_retrace;
+static unsigned g_coop_control_probe_reports;
+static u64 g_coop_phase5_last_retrace = UINT64_MAX;
+static u8 g_coop_phase5_ready_retraces;
+static bool g_coop_spawn_batch_active;
+static BlueWakeCoopFrame g_coop_frame;
+static BlueWakeCoopShipBindingTracker g_coop_ship_binding_tracker;
+static BlueWakeCoopShipBindingTracker g_coop_ship_draw_binding_tracker;
+static u32 g_coop_ship_draw_binding_actor;
+static u32 g_coop_ship_draw_binding_stack_pointer;
+static u32 g_coop_ship_joint_trace_actor;
+static u32 g_coop_ship_joint_trace_stack_pointer;
+static u64 g_coop_ship_joint_trace_next_retrace;
+typedef struct HostCoopShipBoardBindingAttempt {
+    bool active;
+    bool owner_action_ship_active;
+    bool action_ship_flag_overridden;
+    bool action_ship_flag_was_set;
+    u32 link_actor;
+    u32 stack_pointer;
+    u32 hit_ship;
+    u8 player_slot;
+    u8 owner_player;
+} HostCoopShipBoardBindingAttempt;
+static HostCoopShipBoardBindingAttempt g_coop_ship_board_binding_attempt;
+static u8 g_coop_simulator_boat_owner_override;
+static u8 g_coop_local_boat_owner_override;
+static u8 g_coop_simulator_boarding_owner_pending;
+static u8 g_coop_local_boarding_owner_pending;
+static u64 g_coop_simulator_boat_owner_pending_until;
+static u64 g_coop_local_boat_owner_pending_until;
+typedef enum HostCoopShipBindingEndResult {
+    HOST_COOP_SHIP_BINDING_NONE = 0,
+    HOST_COOP_SHIP_BINDING_RESTORED = 1,
+    HOST_COOP_SHIP_BINDING_FAILED = 2,
+} HostCoopShipBindingEndResult;
+static HostCoopShipBindingEndResult host_coop_end_link_ship_binding(
+    CPUState* cpu, u32 link_actor, bool force_unwind);
+static void host_coop_abort_ship_board_binding(CPUState* cpu);
+static BlueWakeCoopInput g_coop_local_menu_input;
+static BlueWakeCoopActorIndex g_coop_actor_index;
+static bool g_coop_actor_index_ready;
 BLUEWAKE_TRACE_STORAGE(g_pad_trace);
 BLUEWAKE_TRACE_STORAGE(g_pad_wire_trace);
 BLUEWAKE_TRACE_STORAGE(g_pad_si_trace);
@@ -295,6 +1535,7 @@ BLUEWAKE_TRACE_STORAGE(g_rel_indirect_trace);
 BLUEWAKE_TRACE_STORAGE(g_rel_destructors_trace);
 BLUEWAKE_TRACE_STORAGE(g_rel_lifecycle_trace);
 BLUEWAKE_TRACE_STORAGE(g_rel_calls_trace);
+BLUEWAKE_TRACE_STORAGE(g_rel_bss_write_trace);
 BLUEWAKE_TRACE_STORAGE(g_gx_entry_trace);
 // The GX entries BLUEWAKE_TRACE_GX_ENTRY reports (GXBegin, GXCopyDisp, GXLoadTexObj,
 // GXCallDisplayList, each up to the next function; Elliott Tate's 5edeacc). Only that
@@ -441,6 +1682,15 @@ static BluewakePadEventSchedule g_name_confirm_pulse;
 #define BLUEWAKE_GUEST_DMC_C 0x803F6FF0u
 #define BLUEWAKE_GUEST_DMS_C 0x803F7000u
 #define BLUEWAKE_GUEST_PLAYER 0x803CA74Cu
+#define BLUEWAKE_GUEST_PLAYER_CAMERA_ID 0x803CA750u
+#define BLUEWAKE_GUEST_PLAYER_STATUS0 0x803CA8D0u
+// GZLE01 g_dComIfG_gameInfo.play.mpPlayerPtr[2] (ship), from the pinned TWW
+// layout: global 0x803C4C08 + play 0x12A0 + field 0x48AC + 2 pointers.
+#define BLUEWAKE_GUEST_SHIP_ACTOR 0x803CA75Cu
+#define BLUEWAKE_GUEST_CAMERA_INFO 0x803CA718u // play.mCameraInfo[0]
+// camera_process_class + dCamera_c (0x244) + mpPlayerActor (0x128).
+#define BLUEWAKE_CAMERA_PLAYER_ACTOR_OFFSET 0x36Cu
+#define BLUEWAKE_GUEST_LINK_PLAYER 0x803CA754u
 #define BLUEWAKE_GUEST_EVENT_MODE 0x803C9EA2u
 #define BLUEWAKE_DMC_OFF_NOW_ITEM 0x27EDu
 #define BLUEWAKE_DMC_OFF_MODE 0x27EEu
@@ -573,6 +1823,10 @@ typedef struct BluewakePadScriptPress {
     u64 start_retrace;
     u64 length;
     u16 buttons;
+    // A play-relative press is anchored to this process's own retail play
+    // scene entry, so startup/load-time variance between PCs cannot make an
+    // otherwise valid control event miss its window.
+    bool relative_to_play_scene;
     // Optional main-stick deflection for the same span (retrace:buttons:length:x:y),
     // so a route can walk Link and a Dolphin input movie can repeat it.
     bool has_stick;
@@ -582,10 +1836,92 @@ typedef struct BluewakePadScriptPress {
     bool has_substick;
     s8 substick_x;
     s8 substick_y;
+    // Optional analog R pressure after the C-stick fields. The Red Lions'
+    // paddle speed is driven by CPad_GET_ANALOG_R, not main-stick Y.
+    bool has_trigger_right;
+    u8 trigger_right;
 } BluewakePadScriptPress;
 static BluewakePadScriptPress g_pad_script[BLUEWAKE_PAD_SCRIPT_MAX];
 static unsigned g_pad_script_count;
 static u64 g_host_retrace_count;
+static BlueWakeCoopActorCacheIndex g_coop_simulator_actor_capture_index;
+static u64 g_coop_simulator_actor_capture_index_retrace = UINT64_MAX;
+static bool g_coop_simulator_actor_capture_index_valid;
+
+static void host_coop_simulator_actor_capture_index_invalidate(void) {
+    g_coop_simulator_actor_capture_index_valid = false;
+}
+
+static void host_coop_simulator_actor_capture_index_rebuild(void) {
+    g_coop_simulator_actor_capture_index_valid =
+        bluewake_coop_actor_cache_index_build(
+            &g_coop_simulator_actor_capture_index,
+            g_coop_simulator_actors, g_coop_simulator_actor_count);
+    g_coop_simulator_actor_capture_index_retrace = g_host_retrace_count;
+}
+
+// Actor execute capture runs once per live actor. Build one collision-safe
+// ID index per retrace so updating N snapshots is O(N), rather than scanning
+// the growing snapshot array for every actor (O(N^2)). Structural changes in
+// the other capture paths invalidate the index; actor-execute appends update
+// it incrementally.
+static uint16_t host_coop_simulator_actor_capture_find(uint64_t actor_id) {
+    if (!g_coop_simulator_actor_capture_index_valid ||
+        g_coop_simulator_actor_capture_index_retrace !=
+            g_host_retrace_count) {
+        host_coop_simulator_actor_capture_index_rebuild();
+    }
+    if (g_coop_simulator_actor_capture_index_valid && actor_id != 0u) {
+        const uint16_t indexed = bluewake_coop_actor_cache_index_find(
+            &g_coop_simulator_actor_capture_index,
+            g_coop_simulator_actors, g_coop_simulator_actor_count,
+            actor_id);
+        if (indexed != UINT16_MAX)
+            return indexed;
+        return UINT16_MAX;
+    }
+
+    // Zero IDs are scope markers, not indexed actor identities. Keep the old
+    // ordered behavior for them, and retain a linear fallback if building the
+    // bounded index ever fails.
+    for (uint16_t i = 0u; i < g_coop_simulator_actor_count; ++i) {
+        if (g_coop_simulator_actors[i].actor_id == actor_id)
+            return i;
+    }
+    return UINT16_MAX;
+}
+
+static bool host_coop_cpad_read(
+    CPUState* cpu, u8 cpad_info[BLUEWAKE_COOP_CPAD_INFO_SIZE]);
+static u32 host_coop_kb_all_anger_address(void);
+static bool host_coop_actor_parent_bind(
+    CPUState* cpu, uint32_t process_id, uint32_t guest_actor,
+    uint64_t actor_id, const char* source,
+    const BlueWakeCoopActorSnapshot* actor_snapshot);
+static bool host_coop_player_ship_riding_process(u32 process) {
+    // 0x86-0x8F are SHIP_READY through SHIP_CRANE. 0x90 is GET_OFF and
+    // 0x91 is RESTART, so neither may keep a remote rider claim alive.
+    return process >= COOP_GUEST_PLAYER_PROC_SHIP_READY &&
+           process <= COOP_GUEST_PLAYER_PROC_SHIP_CRANE;
+}
+static bool host_coop_ship_board_claim_transition(
+    CPUState* cpu, u32 link_actor) {
+    if (cpu == NULL || link_actor == 0u ||
+        !host_coop_guest_address(cpu, link_actor + 0x31D8u, sizeof(u32)))
+        return false;
+    const u32 process = mem_read32(cpu, link_actor + 0x31D8u);
+    return host_coop_player_ship_riding_process(process);
+}
+static bool host_coop_ship_dismount_confirmed(CPUState* cpu, u32 link_actor) {
+    return cpu != NULL && link_actor != 0u &&
+        host_coop_guest_address(cpu, link_actor + 0x31D8u, sizeof(u32)) &&
+        mem_read32(cpu, link_actor + 0x31D8u) ==
+            COOP_GUEST_PLAYER_PROC_SHIP_GET_OFF;
+}
+static bool host_coop_ship_board_claim_pending(u64 pending_until_retrace) {
+    return pending_until_retrace != 0u &&
+           g_host_retrace_count <= pending_until_retrace;
+}
 static bool g_live_takeover;  // see host_note_live_input
 
 // Guest PC sampler (BLUEWAKE_PC_SAMPLE=path). A thread reads the guest pc the
@@ -757,10 +2093,103 @@ static bool g_frame_timing_enabled;
    emulation thread spent on the CPU. Cheap enough for device sessions. */
 static bool g_perf_log_enabled;
 
+/* Opt-in sampled guest-dispatch profiler. A sparse sample keeps clock reads
+   out of the normal hot path. The top input PCs are printed every five
+   seconds so CPU-bound translated guest routines can be identified without
+   platform-level profiler privileges. */
+#define BLUEWAKE_DISPATCH_PROFILE_STRIDE 512u
+#define BLUEWAKE_DISPATCH_PROFILE_SLOTS 128u
+typedef struct {
+    u32 pc;
+    u64 elapsed_ns;
+    u64 samples;
+} BluewakeDispatchProfileEntry;
+static bool g_dispatch_profile_enabled;
+static u64 g_dispatch_profile_calls;
+static u64 g_dispatch_profile_next_report_ns;
+static u64 g_dispatch_profile_window_ns;
+static u64 g_dispatch_profile_window_samples;
+static BluewakeDispatchProfileEntry g_dispatch_profile[BLUEWAKE_DISPATCH_PROFILE_SLOTS];
+
+static u64 perf_now_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (u64)ts.tv_sec * 1000000000ull + (u64)ts.tv_nsec;
+}
+
+static void profile_dispatch_sample(u32 pc, u64 elapsed_ns) {
+    unsigned slot = (pc >> 2) % BLUEWAKE_DISPATCH_PROFILE_SLOTS;
+    for (unsigned probe = 0; probe < BLUEWAKE_DISPATCH_PROFILE_SLOTS; ++probe) {
+        BluewakeDispatchProfileEntry* entry =
+            &g_dispatch_profile[(slot + probe) % BLUEWAKE_DISPATCH_PROFILE_SLOTS];
+        if (entry->pc == pc || entry->pc == 0u) {
+            entry->pc = pc;
+            entry->elapsed_ns += elapsed_ns;
+            ++entry->samples;
+            g_dispatch_profile_window_ns += elapsed_ns;
+            ++g_dispatch_profile_window_samples;
+            return;
+        }
+    }
+}
+
+static void report_dispatch_profile(u64 now_ns) {
+    if (!g_dispatch_profile_enabled || now_ns < g_dispatch_profile_next_report_ns)
+        return;
+    g_dispatch_profile_next_report_ns = now_ns + 5000000000ull;
+    fprintf(stderr,
+            "[dispatch-profile] sampled=%llu stride=%u sampled-ms=%.3f estimated-dispatch-ms=%.1f top-pcs=",
+            (unsigned long long)g_dispatch_profile_window_samples,
+            BLUEWAKE_DISPATCH_PROFILE_STRIDE,
+            (double)g_dispatch_profile_window_ns / 1000000.0,
+            (double)g_dispatch_profile_window_ns *
+                (double)BLUEWAKE_DISPATCH_PROFILE_STRIDE / 1000000.0);
+    bool emitted[BLUEWAKE_DISPATCH_PROFILE_SLOTS] = {false};
+    for (unsigned rank = 0; rank < 8u; ++rank) {
+        int best = -1;
+        for (unsigned i = 0; i < BLUEWAKE_DISPATCH_PROFILE_SLOTS; ++i) {
+            if (!emitted[i] && g_dispatch_profile[i].pc != 0u &&
+                (best < 0 || g_dispatch_profile[i].elapsed_ns >
+                             g_dispatch_profile[(unsigned)best].elapsed_ns))
+                best = (int)i;
+        }
+        if (best < 0) break;
+        emitted[(unsigned)best] = true;
+        const BluewakeDispatchProfileEntry* entry = &g_dispatch_profile[(unsigned)best];
+        fprintf(stderr, "%s%08X:%llu/%.1fus", rank ? "," : "",
+                entry->pc, (unsigned long long)entry->samples,
+                entry->samples ? (double)entry->elapsed_ns /
+                                (double)entry->samples / 1000.0 : 0.0);
+    }
+    fputc('\n', stderr);
+    memset(g_dispatch_profile, 0, sizeof(g_dispatch_profile));
+    g_dispatch_profile_window_ns = 0u;
+    g_dispatch_profile_window_samples = 0u;
+}
+
 static u64 perf_now_us(clockid_t clock) {
     struct timespec ts;
     clock_gettime(clock, &ts);
     return (u64)ts.tv_sec * 1000000ull + (u64)ts.tv_nsec / 1000ull;
+}
+
+// The packaged Windows clock shim does not implement
+// CLOCK_THREAD_CPUTIME_ID. Use thread accounting so opt-in co-op profiling
+// measures CPU consumed by the emulation thread instead of scheduler waits.
+static u64 perf_thread_cpu_now_us(void) {
+#if defined(_WIN32)
+    FILETIME created, exited, kernel, user;
+    if (!GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user))
+        return 0u;
+    ULARGE_INTEGER kernel_ticks, user_ticks;
+    kernel_ticks.LowPart = kernel.dwLowDateTime;
+    kernel_ticks.HighPart = kernel.dwHighDateTime;
+    user_ticks.LowPart = user.dwLowDateTime;
+    user_ticks.HighPart = user.dwHighDateTime;
+    return (kernel_ticks.QuadPart + user_ticks.QuadPart) / 10u;
+#else
+    return perf_now_us(CLOCK_THREAD_CPUTIME_ID);
+#endif
 }
 
 /* For the iOS shell's FPS display and per-second log: the guest retrace count
@@ -1757,6 +3186,12 @@ static u64 g_dsp_cycle_cursor;
 static u64 g_current_host_block;
 static unsigned g_vi_assert_reports;
 static u64 g_previous_retrace_timebase;
+static bool g_coop_phase2_timebase_watch_active;
+static u64 g_coop_phase2_timebase_watch_start;
+static u64 g_coop_phase2_timebase_watch_reads;
+static u64 g_coop_phase2_progress_blocks;
+static bool g_coop_phase2_trace_active;
+static u32 g_coop_phase2_trace_thread;
 
 #define GUEST_CYCLES_PER_TIMEBASE_TICK 12u
 #define GUEST_CPU_CYCLES_PER_SECOND 486000000ull
@@ -2215,6 +3650,37 @@ static void host_observe_ground_cross_return(CPUState* cpu,
     const u16 poly_index = mem_read16(cpu, check + 20u);
     const u16 bg_index = mem_read16(cpu, check + 22u);
     const u32 caller_lr = mem_read32(cpu, cpu->gpr[1] + 36u);
+    if (getenv("BLUEWAKE_TRACE_LINK_GROUND") != NULL &&
+        g_host_retrace_count >= 700u && g_host_retrace_count <= 3200u &&
+        check >= 0x800000D4u && check < 0x82000000u) {
+        static unsigned link_ground_reports;
+        const u32 acch = check - 0xD4u;
+        const u32 actor = mem_read32(cpu, acch + 0x80u);
+        const u32 local_player = mem_read32(cpu, BLUEWAKE_GUEST_PLAYER);
+        if (actor != 0u && actor == local_player &&
+            actor < 0x82000000u && actor >= 0x80000000u &&
+            mem_read32(cpu, actor + 0x31D8u) == 0x98u &&
+            link_ground_reports < 512u) {
+            ++link_ground_reports;
+            fprintf(stderr,
+                    "[link-ground-trace] retrace=%llu blocks=%llu "
+                    "actor=0x%08X proc=0x%08X caller=0x%08X "
+                    "check=0x%08X acch_flags=%08X ground=%08X poly=%u bg=%u "
+                    "pos=(%08X,%08X,%08X) speed=(%08X,%08X,%08X) "
+                    "f1=%08X\n",
+                    (unsigned long long)g_host_retrace_count,
+                    (unsigned long long)blocks, actor,
+                    mem_read32(cpu, actor + 0x31D8u), caller_lr, check,
+                    mem_read32(cpu, acch + 0x28u), ground_bits,
+                    (unsigned)poly_index, (unsigned)bg_index,
+                    mem_read32(cpu, actor + 0x1F8u),
+                    mem_read32(cpu, actor + 0x1FCu),
+                    mem_read32(cpu, actor + 0x200u),
+                    mem_read32(cpu, actor + 0x220u),
+                    mem_read32(cpu, actor + 0x224u),
+                    mem_read32(cpu, actor + 0x228u), return_bits);
+        }
+    }
     const bool sentinel_height = ground_bits == 0xCE6E6B28u;
     const bool sentinel_metadata =
         poly_index == UINT16_MAX && bg_index == 256u;
@@ -2322,9 +3788,39 @@ __attribute__((noinline)) static bool host_chassis_edge_service_full(
 #define BW_SEARCH_JUDGE_FILTER 0x80245640u
 #define BW_SEARCH_JUDGE_BY_ID 0x80040068u
 #define BW_SEARCH_NDIT_RETURN 0x80244F88u
+static bool host_coop_ship_search_target(u32 id, u32* request);
 static bool g_actor_search_native = true;
 static u64 g_actor_search_native_nodes;
 static u64 g_actor_search_native_runs;
+// Actor lookup is often requested repeatedly by the same guest frame while
+// the actor list is unchanged. Keep only the exact previous search state and
+// reuse it within one retrace. Matching the complete entry state (including
+// budget/deadline and list cursor) keeps this optimization conservative: a
+// changed list, timing boundary, or search request falls back to the normal
+// walk immediately.
+// Keep a small exact cache: the search itself is expensive, but scanning a
+// large cache on every guest lookup would add work to the same CPU-bound path.
+// Entries are scoped to one retrace and match the complete guest search state.
+enum { BLUEWAKE_ACTOR_SEARCH_CACHE_CAPACITY = 16u };
+typedef struct {
+    u64 retrace;
+    u32 filter;
+    u32 id;
+    u32 node;
+    u32 next;
+    s64 budget;
+    s64 deadline;
+    u32 result_node;
+    u32 result_next;
+    u32 result_last_id;
+    u32 nodes;
+    s64 result_downcount;
+    bool valid;
+} BlueWakeActorSearchNativeCacheEntry;
+static BlueWakeActorSearchNativeCacheEntry
+    g_actor_search_native_cache[BLUEWAKE_ACTOR_SEARCH_CACHE_CAPACITY];
+static unsigned g_actor_search_native_cache_next;
+static unsigned g_actor_search_native_cache_last;
 
 // Inline: out of line, the call and its three saved registers were most of its
 // cost (#503, Steam Deck: every word took the plain-RAM path); seven call sites.
@@ -2356,12 +3852,61 @@ static void host_actor_search_native(CPUState* cpu) {
         bw_search_word(cpu, sp + 4u) == NULL)
         return;
     const u32 id = read_be32(id_word);
+    const u64 retrace = g_host_retrace_count;
+    const u32 start_node = cpu->gpr[3];
+    const u32 start_next = cpu->gpr[31];
+    // The same lookup is commonly repeated immediately by the guest. Check
+    // the most recently populated entry first so the hot path does not scan
+    // the whole bounded cache before reaching its likely hit.
+    for (unsigned cache_pass = 0u;
+         cache_pass < BLUEWAKE_ACTOR_SEARCH_CACHE_CAPACITY; ++cache_pass) {
+        const unsigned cache_index = cache_pass == 0u
+            ? g_actor_search_native_cache_last
+            : (g_actor_search_native_cache_last + cache_pass) %
+                BLUEWAKE_ACTOR_SEARCH_CACHE_CAPACITY;
+        const BlueWakeActorSearchNativeCacheEntry* cache =
+            &g_actor_search_native_cache[cache_index];
+        if (!cache->valid || cache->retrace != retrace ||
+            cache->filter != filter || cache->id != id ||
+            cache->node != start_node || cache->next != start_next ||
+            cache->budget != budget || cache->deadline != deadline)
+            continue;
+        const u32 nodes = cache->nodes;
+        if (nodes != 0u) {
+            mem_write32(cpu, sp - 16u, sp);
+            mem_write32(cpu, sp + 4u, BW_SEARCH_NDIT_RETURN);
+            cpu->gpr[0] = BW_SEARCH_NDIT_RETURN;
+            cpu->gpr[3] = cache->result_node;
+            cpu->gpr[4] = filter;
+            cpu->gpr[5] = cache->result_last_id;
+            cpu->gpr[12] = BW_SEARCH_JUDGE_FILTER;
+            cpu->gpr[31] = cache->result_next;
+            cpu->ctr = BW_SEARCH_JUDGE_FILTER;
+            cpu->lr = BW_SEARCH_NDIT_RETURN;
+            cpu->cr = (cpu->cr & ~(0xFu << 28)) |
+                ((0x4u | ((cpu->xer >> 31) & 1u)) << 28);
+            cpu->cycle_observation_suffix = 1u;
+            cpu->downcount = cache->result_downcount;
+            cpu->pc = BW_SEARCH_JUDGE_FILTER;
+            g_actor_search_native_nodes += nodes;
+            g_actor_search_native_runs++;
+            return;
+        }
+    }
+    u32 ship_request = 0u;
+    const bool trace_ship_search = g_coop_ship_search_trace_enabled &&
+        host_coop_ship_search_target(id, &ship_request);
 
     u32 node = cpu->gpr[3];
     u32 next = cpu->gpr[31];
     u32 last_id = cpu->gpr[5];
     s64 downcount = cpu->downcount;
     u32 nodes = 0;
+    u32 visited = 0u;
+    u32 first_candidate = 0u;
+    u32 last_candidate = 0u;
+    u64 remaining_iterations = bluewake_actor_search_iteration_limit(
+        downcount, budget, deadline);
     for (;;) {
         if (next == 0u)
             break;  // the loop ends after this node
@@ -2373,6 +3918,21 @@ static void host_actor_search_native(CPUState* cpu) {
         if (proc_id == NULL || next_next == NULL)
             break;
         const u32 pid = read_be32(proc_id);
+        if (trace_ship_search) {
+            if (visited == 0u)
+                first_candidate = pid;
+            last_candidate = pid;
+            if (visited < 4u || pid == id) {
+                fprintf(stderr,
+                    "[coop-boat-search-candidate] request=0x%08X "
+                    "query-id=0x%08X node=0x%08X process=0x%08X "
+                    "candidate-id=0x%08X match=%u retrace=%llu\n",
+                    ship_request, id, node, read_be32(tag_data), pid,
+                    pid == id ? 1u : 0u,
+                    (unsigned long long)g_host_retrace_count);
+            }
+            ++visited;
+        }
         if (pid == id)
             break;  // the match returns through the translated code
         // JudgeFilter entry (10), JudgeByID (4) and its not-equal tail (2),
@@ -2388,6 +3948,16 @@ static void host_actor_search_native(CPUState* cpu) {
         node = next;
         next = read_be32(next_next);
         nodes++;
+        remaining_iterations--;
+    }
+    if (trace_ship_search) {
+        fprintf(stderr,
+            "[coop-boat-search-result] request=0x%08X query-id=0x%08X "
+            "visited=%u first-id=0x%08X last-id=0x%08X found=%u "
+            "native-skipped=%u retrace=%llu\n",
+            ship_request, id, visited, first_candidate, last_candidate,
+            visited > nodes ? 1u : 0u, nodes,
+            (unsigned long long)g_host_retrace_count);
     }
     if (nodes == 0u)
         return;
@@ -2408,6 +3978,27 @@ static void host_actor_search_native(CPUState* cpu) {
     cpu->cycle_observation_suffix = 1u;    // the call block's mtctr
     cpu->downcount = downcount;
     cpu->pc = BW_SEARCH_JUDGE_FILTER;
+    const unsigned cache_index = g_actor_search_native_cache_next;
+    g_actor_search_native_cache[cache_index] =
+        (BlueWakeActorSearchNativeCacheEntry){
+        .retrace = retrace,
+        .filter = filter,
+        .id = id,
+        .node = start_node,
+        .next = start_next,
+        .budget = budget,
+        .deadline = deadline,
+        .result_node = node,
+        .result_next = next,
+        .result_last_id = last_id,
+        .nodes = nodes,
+        .result_downcount = downcount,
+        .valid = true,
+        };
+    g_actor_search_native_cache_last = cache_index;
+    g_actor_search_native_cache_next =
+        (g_actor_search_native_cache_next + 1u) %
+        BLUEWAKE_ACTOR_SEARCH_CACHE_CAPACITY;
     g_actor_search_native_nodes += nodes;
     g_actor_search_native_runs++;
 }
@@ -2605,6 +4196,44 @@ static inline __attribute__((always_inline)) bool host_chassis_edge_service_with
 #if BLUEWAKE_ENABLE_DEVELOPER_TRACING
     host_trace_bgm_stream(cpu, address);
 #endif
+    if (address == BW_SEARCH_JUDGE_FILTER &&
+        getenv("BLUEWAKE_TEST_EVENT_SEARCH_TRACE") != NULL &&
+        g_host_retrace_count >= 700u && g_host_retrace_count <= 850u) {
+        static u32 reports;
+        if (reports < 512u &&
+            host_coop_guest_address(cpu, cpu->gpr[4] + 4u, 4u) &&
+            host_coop_guest_address(cpu, cpu->gpr[3] + 12u, 4u)) {
+            const u32 filter = cpu->gpr[4];
+            const u32 node = cpu->gpr[3];
+            const u32 parameter = mem_read32(cpu, filter + 4u);
+            if (host_coop_guest_address(cpu, parameter, 12u)) {
+                const u32 requested_name = mem_read32(cpu, parameter);
+                const u32 mask = mem_read32(cpu, parameter + 4u);
+                const u32 requested_parameter =
+                    mem_read32(cpu, parameter + 8u);
+                const u32 actor = mem_read32(cpu, node + 12u);
+                if (host_coop_guest_address(cpu, requested_name, 1u) &&
+                    host_coop_guest_address(cpu, actor + 176u, 4u)) {
+                    char name[48];
+                    guest_read_cstr(cpu, requested_name, name, sizeof(name));
+                    ++reports;
+                    fprintf(stderr,
+                        "[event-search-candidate] retrace=%llu "
+                        "name=%s mask=0x%08X arg=0x%08X "
+                        "node=0x%08X actor=0x%08X profile=0x%04X "
+                        "params=0x%08X room=%d home=%08X,%08X,%08X\n",
+                        (unsigned long long)g_host_retrace_count, name, mask,
+                        requested_parameter, node, actor,
+                        (unsigned)mem_read16(cpu, actor + 14u),
+                        mem_read32(cpu, actor + 176u),
+                        (int)(int8_t)mem_read8(cpu, actor + 0x20Au),
+                        mem_read32(cpu, actor + 0x1F8u),
+                        mem_read32(cpu, actor + 0x1FCu),
+                        mem_read32(cpu, actor + 0x200u));
+                }
+            }
+        }
+    }
     bluewake_feature_dispatch(cpu, address);
     if (stage_select) {
         bluewake_stage_select_dispatch(cpu, address);
@@ -2709,6 +4338,27 @@ static u32 host_spr_read(CPUState* cpu, u16 spr, u32 cia) {
     if (spr == 22u || spr == 268u || spr == 269u)
         (void)bluewake_cycle_domain_observe(
             &g_cycle_domain, cpu, cpu->cycle_observation_suffix);
+    if (g_coop_phase2_timebase_watch_active && spr == 269u &&
+        cia == 0x803095ECu) {
+        ++g_coop_phase2_timebase_watch_reads;
+        if ((g_coop_phase2_timebase_watch_reads & 1023u) == 0u) {
+            fprintf(stderr,
+                    "[coop-actor] phase-2 timebase poll=%llu elapsed_ticks=%llu "
+                    "cycles=%llu assert_caller=0x%08X device=%u "
+                    "r3=0x%08X r4=0x%08X r5=0x%08X r6=0x%08X "
+                    "r29=0x%08X r30=0x%08X lr=0x%08X cr=0x%08X "
+                    "r13=0x%08X saved_heap_addr=0x%08X saved_heap=0x%08X\n",
+                    (unsigned long long)g_coop_phase2_timebase_watch_reads,
+                    (unsigned long long)(cpu->timebase -
+                                         g_coop_phase2_timebase_watch_start),
+                    (unsigned long long)g_cycle_domain.absolute_cycles,
+                    mem_read32(cpu, cpu->gpr[1] + 292u),
+                    cpu->gpr[28], cpu->gpr[3], cpu->gpr[4], cpu->gpr[5],
+                    cpu->gpr[6], cpu->gpr[29], cpu->gpr[30], cpu->lr,
+                    cpu->cr, cpu->gpr[13], cpu->gpr[13] - 30624u,
+                    mem_read32(cpu, cpu->gpr[13] - 30624u));
+        }
+    }
     if (spr == 22u) {
         if (g_guest_clock_trace && g_guest_clock_reports < 32u) {
             fprintf(stderr, "[decrementer] read cia=0x%08X value=0x%08X\n",
@@ -2758,6 +4408,107 @@ static void heap_write_watch(u32 offset, u32 size, void* user) {
     CPUState* cpu = (CPUState*)user;
     g_heap_write_watch_total++;
     const u32 guest_start = 0x80000000u + offset;
+    // SHIP_RIDE lives in play.mPlayerStatus[0][0], not in Link's actor.
+    // The journal runs before guest writes. Defer attribution until the next
+    // journal callback, when RAM reflects this candidate store; log only a
+    // real SHIP_RIDE transition so routine status-word rewrites cannot exhaust
+    // the trace budget before boarding or dismounting.
+    typedef struct {
+        bool pending;
+        u32 pc, lr, guest, size, status_before;
+        u32 link, process, procedure, procedure_fn;
+        u32 r3, r4, r5, r6;
+        u64 retrace;
+    } CoopRideStatusWrite;
+    static CoopRideStatusWrite pending_ride_status_write;
+    static unsigned coop_ride_status_transition_reports;
+    const u32 ride_status_address = 0x803CA8D0u;
+    if (g_coop_actor_trace_enabled && cpu->ram != NULL &&
+        cpu->ram_size >= 4u && ride_status_address >= 0x80000000u &&
+        ride_status_address - 0x80000000u <= cpu->ram_size - 4u) {
+        const u32 status_offset = ride_status_address - 0x80000000u;
+        const u32 status_now =
+            ((u32)cpu->ram[status_offset] << 24) |
+            ((u32)cpu->ram[status_offset + 1u] << 16) |
+            ((u32)cpu->ram[status_offset + 2u] << 8) |
+            (u32)cpu->ram[status_offset + 3u];
+        if (pending_ride_status_write.pending &&
+            ((pending_ride_status_write.status_before ^ status_now) &
+             0x00010000u) != 0u &&
+            coop_ride_status_transition_reports < 128u) {
+            fprintf(stderr,
+                    "[coop-boat-ride-write] pc=0x%08X lr=0x%08X "
+                    "guest=0x%08X size=%u status=0x%08X->0x%08X "
+                    "ride=%u->%u link=0x%08X process=0x%08X "
+                    "procedure=0x%08X procedureFn=0x%08X "
+                    "r3=0x%08X r4=0x%08X r5=0x%08X r6=0x%08X "
+                    "retrace=%llu\n",
+                    pending_ride_status_write.pc,
+                    pending_ride_status_write.lr,
+                    pending_ride_status_write.guest,
+                    pending_ride_status_write.size,
+                    pending_ride_status_write.status_before, status_now,
+                    (pending_ride_status_write.status_before &
+                     0x00010000u) != 0u ? 1u : 0u,
+                    (status_now & 0x00010000u) != 0u ? 1u : 0u,
+                    pending_ride_status_write.link,
+                    pending_ride_status_write.process,
+                    pending_ride_status_write.procedure,
+                    pending_ride_status_write.procedure_fn,
+                    pending_ride_status_write.r3,
+                    pending_ride_status_write.r4,
+                    pending_ride_status_write.r5,
+                    pending_ride_status_write.r6,
+                    (unsigned long long)
+                        pending_ride_status_write.retrace);
+            coop_ride_status_transition_reports++;
+        }
+        pending_ride_status_write.pending = false;
+
+        if (size != 0u && offset != (u32)-1 &&
+            guest_start < ride_status_address + 4u &&
+            (u64)guest_start + size > ride_status_address &&
+            coop_ride_status_transition_reports < 128u) {
+            pending_ride_status_write.pending = true;
+            pending_ride_status_write.pc = cpu->pc;
+            pending_ride_status_write.lr = cpu->lr;
+            pending_ride_status_write.guest = guest_start;
+            pending_ride_status_write.size = size;
+            pending_ride_status_write.status_before = status_now;
+            pending_ride_status_write.link = g_coop_local_player;
+            pending_ride_status_write.process = 0u;
+            pending_ride_status_write.procedure = 0u;
+            pending_ride_status_write.procedure_fn = 0u;
+            pending_ride_status_write.r3 = cpu->gpr[3];
+            pending_ride_status_write.r4 = cpu->gpr[4];
+            pending_ride_status_write.r5 = cpu->gpr[5];
+            pending_ride_status_write.r6 = cpu->gpr[6];
+            pending_ride_status_write.retrace = g_host_retrace_count;
+            const u32 link = pending_ride_status_write.link;
+            if (link >= 0x80000000u) {
+                const u32 link_offset = link - 0x80000000u;
+                if (cpu->ram_size >= 0x31E0u &&
+                    link_offset <= cpu->ram_size - 0x31E0u) {
+                    pending_ride_status_write.process =
+                        ((u32)cpu->ram[link_offset] << 24) |
+                        ((u32)cpu->ram[link_offset + 1u] << 16) |
+                        ((u32)cpu->ram[link_offset + 2u] << 8) |
+                        (u32)cpu->ram[link_offset + 3u];
+                    const u32 procedure_offset = link_offset + 0x31D8u;
+                    pending_ride_status_write.procedure =
+                        ((u32)cpu->ram[procedure_offset] << 24) |
+                        ((u32)cpu->ram[procedure_offset + 1u] << 16) |
+                        ((u32)cpu->ram[procedure_offset + 2u] << 8) |
+                        (u32)cpu->ram[procedure_offset + 3u];
+                    pending_ride_status_write.procedure_fn =
+                        ((u32)cpu->ram[procedure_offset + 4u] << 24) |
+                        ((u32)cpu->ram[procedure_offset + 5u] << 16) |
+                        ((u32)cpu->ram[procedure_offset + 6u] << 8) |
+                        (u32)cpu->ram[procedure_offset + 7u];
+                }
+            }
+        }
+    }
     if (g_audio_object_watch && g_audio_object_watch_reports < 256u &&
         guest_start < 0x8076C050u + 68u &&
         guest_start + size > 0x8076C050u && size <= 8u) {
@@ -3033,6 +4784,19 @@ static bool host_dvd_fill_file_info(CPUState* cpu, s32 entry, u32 file_info) {
     mem_write32(cpu, file_info + DVD_FI_CALLBACK, 0u);
     mem_write32(cpu, file_info + DVD_CB_STATE, 0u);
     return true;
+}
+
+static bool host_shared_guest_alias_contains(u32 address, u32 size) {
+    if (size == 0u)
+        return false;
+    for (u32 i = 0u; i < g_state_alias_count; ++i) {
+        const HostStateAlias* alias = &g_state_aliases[i];
+        if (address >= alias->linked_start &&
+            (u64)address + size <=
+                (u64)alias->linked_start + alias->size)
+            return true;
+    }
+    return false;
 }
 
 static void host_remove_rel_aliases(u32 raw_start, u32 raw_end) {
@@ -3395,6 +5159,46 @@ static bool host_alias_rel_pc(CPUState* cpu) {
         }
     }
     return false;
+}
+
+static u32 host_alias_rel_address(u32 address) {
+    for (u32 i = 0; i < g_rel_alias_count; ++i) {
+        const BlueWakeRelAlias* alias = &g_rel_aliases[i];
+        if (address >= alias->raw_start && address < alias->raw_end)
+            return alias->linked_start + (address - alias->raw_start);
+    }
+    return address;
+}
+
+static u32 host_rel_alias_raw_function(u32 module_id, u32 section_index,
+                                       u32 text_offset) {
+    // Prefer the newest loaded image if a stage has unloaded/reloaded this
+    // REL. The raw address is valid only while its corresponding alias is
+    // still the active image; a missing alias safely disables the call.
+    for (u32 i = g_rel_alias_count; i > 0u; --i) {
+        const BlueWakeRelAlias* alias = &g_rel_aliases[i - 1u];
+        if (alias->module_id != module_id ||
+            alias->section_index != section_index ||
+            text_offset >= alias->text_size ||
+            alias->raw_start + text_offset >= alias->raw_end)
+            continue;
+        return alias->raw_start + text_offset;
+    }
+    return 0u;
+}
+
+static u32 host_rel_alias_linked_function(u32 module_id, u32 section_index,
+                                          u32 text_offset) {
+    for (u32 i = g_rel_alias_count; i > 0u; --i) {
+        const BlueWakeRelAlias* alias = &g_rel_aliases[i - 1u];
+        if (alias->module_id != module_id ||
+            alias->section_index != section_index ||
+            text_offset >= alias->text_size ||
+            alias->raw_start + text_offset >= alias->raw_end)
+            continue;
+        return alias->linked_start + text_offset;
+    }
+    return 0u;
 }
 
 static u32 host_canonical_linked_pc(u32 pc) {
@@ -4277,6 +6081,171 @@ static u32 si_load_be32(const u8* bytes, u32 offset) {
            ((u32)bytes[offset + 2u] << 8) | (u32)bytes[offset + 3u];
 }
 
+static bool host_pad_script_allowed(void) {
+    const char* force_script = getenv("BLUEWAKE_PAD_SCRIPT_FORCE");
+    if (force_script != NULL && strcmp(force_script, "1") == 0)
+        return true;
+    if (!g_save_route_script_suppressed)
+        return true;
+    const char* boat_test = getenv("BLUEWAKE_PAD_SCRIPT_BOAT_TEST");
+    // A boat probe needs its local opener to finish the sea intro even if the
+    // save-route guard has suppressed blind scripts. Network sampling drops
+    // every pre-play-scene edge, and host_pad_buttons filters opener A presses
+    // after gameplay appears, so this cannot replay menu input in the world.
+    return boat_test != NULL && strcmp(boat_test, "1") == 0;
+}
+
+static void host_coop_test_schedule_remote_boat_a_edge(const char* reason) {
+    if (g_coop_test_player_near_ship_owner == 0u &&
+        !g_coop_test_player_near_own_ship)
+        return;
+    if (!g_coop_simulator_mode) {
+        if (g_coop_control_ready_retraces >= 8u) {
+            // The fixture can reach FALL after ordinary control admission has
+            // already completed. In that case there will be no later lock
+            // cycle to observe; issue a fresh edge on the next retrace instead
+            // of leaving the test Link in FALL until it exits the window.
+            g_coop_test_remote_boat_a_edge_waiting_admission = false;
+            g_coop_test_remote_boat_a_edge_saw_control_lock = false;
+            g_coop_test_remote_boat_a_edge_actor = 0u;
+            g_coop_test_remote_boat_a_edge_deadline = 0u;
+            g_coop_test_remote_boat_jump_start_retrace =
+                g_host_retrace_count == UINT64_MAX
+                    ? UINT64_MAX : g_host_retrace_count + 1u;
+            g_coop_test_remote_boat_jump_until_retrace =
+                g_coop_test_remote_boat_jump_start_retrace > UINT64_MAX - 2u
+                    ? UINT64_MAX
+                    : g_coop_test_remote_boat_jump_start_retrace + 2u;
+            fprintf(stderr,
+                "[coop-boat-test] scheduled fresh boat A edge "
+                "with control already admitted player=%u start=%llu "
+                "until=%llu reason=%s\n",
+                (unsigned)host_coop_local_gameplay_slot() + 1u,
+                (unsigned long long)g_coop_test_remote_boat_jump_start_retrace,
+                (unsigned long long)g_coop_test_remote_boat_jump_until_retrace,
+                reason != NULL ? reason : "unknown");
+            return;
+        }
+        g_coop_test_remote_boat_a_edge_waiting_admission = true;
+        // When control is not yet admitted, require observing the lock after
+        // FALL and its later release before emitting the short native A edge.
+        g_coop_test_remote_boat_a_edge_saw_control_lock = true;
+        g_coop_test_remote_boat_a_edge_actor = g_coop_local_player;
+        g_coop_test_remote_boat_a_edge_deadline =
+            g_host_retrace_count > UINT64_MAX - 900u
+                ? UINT64_MAX : g_host_retrace_count + 900u;
+        fprintf(stderr,
+            "[coop-boat-test] waiting for local control lock cycle before "
+            "boat A edge player=%u actor=0x%08X ready=%u "
+            "sawLock=%u deadline=%llu reason=%s\n",
+            (unsigned)host_coop_local_gameplay_slot() + 1u,
+            g_coop_test_remote_boat_a_edge_actor,
+            (unsigned)g_coop_control_ready_retraces,
+            g_coop_test_remote_boat_a_edge_saw_control_lock ? 1u : 0u,
+            (unsigned long long)g_coop_test_remote_boat_a_edge_deadline,
+            reason != NULL ? reason : "unknown");
+        return;
+    }
+    g_coop_test_remote_boat_a_edge_waiting_admission = false;
+    g_coop_test_remote_boat_a_edge_saw_control_lock = false;
+    g_coop_test_remote_boat_a_edge_actor = 0u;
+    g_coop_test_remote_boat_a_edge_deadline = 0u;
+    g_coop_test_remote_boat_jump_start_retrace =
+        g_host_retrace_count == UINT64_MAX
+            ? UINT64_MAX : g_host_retrace_count + 1u;
+    g_coop_test_remote_boat_jump_until_retrace =
+        g_coop_test_remote_boat_jump_start_retrace > UINT64_MAX - 2u
+            ? UINT64_MAX
+            : g_coop_test_remote_boat_jump_start_retrace + 2u;
+    fprintf(stderr,
+        "[coop-boat-test] scheduled fresh boat A edge "
+        "reason=%s start=%llu until=%llu\n",
+        reason != NULL ? reason : "unknown",
+        (unsigned long long)g_coop_test_remote_boat_jump_start_retrace,
+        (unsigned long long)g_coop_test_remote_boat_jump_until_retrace);
+}
+
+static void host_coop_test_retry_remote_boat_a_edge_after_admission(
+    CPUState* cpu, u32 local_player) {
+    if (!g_coop_test_remote_boat_a_edge_waiting_admission || cpu == NULL ||
+        local_player == 0u)
+        return;
+    if (g_host_retrace_count >= g_coop_test_remote_boat_a_edge_deadline) {
+        fprintf(stderr,
+            "[coop-boat-test] abandoned deferred remote-boat A edge; "
+            "control admission timed out player=%u actor=0x%08X "
+            "ready=%u retrace=%llu\n",
+            (unsigned)host_coop_local_gameplay_slot() + 1u,
+            g_coop_test_remote_boat_a_edge_actor,
+            (unsigned)g_coop_control_ready_retraces,
+            (unsigned long long)g_host_retrace_count);
+        g_coop_test_remote_boat_a_edge_waiting_admission = false;
+        g_coop_test_remote_boat_a_edge_saw_control_lock = false;
+        g_coop_test_remote_boat_a_edge_actor = 0u;
+        g_coop_test_remote_boat_a_edge_deadline = 0u;
+        return;
+    }
+    if (!host_coop_guest_address(cpu, local_player + 0x31D8u, 4u))
+        return;
+    const u32 procedure = mem_read32(cpu, local_player + 0x31D8u);
+    if (procedure != 0x27u) {
+        fprintf(stderr,
+            "[coop-boat-test] canceled remote-boat A edge wait; "
+            "Link left FALL procedure=0x%08X actor=0x%08X\n",
+            procedure, local_player);
+        g_coop_test_remote_boat_a_edge_waiting_admission = false;
+        g_coop_test_remote_boat_a_edge_saw_control_lock = false;
+        g_coop_test_remote_boat_a_edge_actor = 0u;
+        g_coop_test_remote_boat_a_edge_deadline = 0u;
+        return;
+    }
+    // The local Link singleton may be recreated while input is gated. Bind
+    // this test-only retry to the actor actually executing after admission.
+    g_coop_test_remote_boat_a_edge_actor = local_player;
+    if (g_coop_control_ready_retraces < 8u) {
+        g_coop_test_remote_boat_a_edge_saw_control_lock = true;
+        return;
+    }
+    if (!g_coop_test_remote_boat_a_edge_saw_control_lock)
+        return;
+    fprintf(stderr,
+        "[coop-boat-test] local control lock released; issuing deferred "
+        "remote-boat A edge player=%u actor=0x%08X retrace=%llu\n",
+        (unsigned)host_coop_local_gameplay_slot() + 1u, local_player,
+        (unsigned long long)g_host_retrace_count);
+    g_coop_test_remote_boat_a_edge_waiting_admission = false;
+    g_coop_test_remote_boat_a_edge_saw_control_lock = false;
+    g_coop_test_remote_boat_a_edge_actor = 0u;
+    g_coop_test_remote_boat_a_edge_deadline = 0u;
+    g_coop_test_remote_boat_jump_start_retrace =
+        g_host_retrace_count == UINT64_MAX
+            ? UINT64_MAX : g_host_retrace_count + 1u;
+    g_coop_test_remote_boat_jump_until_retrace =
+        g_coop_test_remote_boat_jump_start_retrace > UINT64_MAX - 2u
+            ? UINT64_MAX
+            : g_coop_test_remote_boat_jump_start_retrace + 2u;
+}
+
+static bool host_pad_script_press_window(
+    const BluewakePadScriptPress* press, u64* start, u64* end) {
+    if (press == NULL || start == NULL || end == NULL)
+        return false;
+    u64 base = 0u;
+    if (press->relative_to_play_scene) {
+        if (!g_play_scene_reported)
+            return false;
+        base = g_play_scene_retrace;
+    }
+    if (press->start_retrace > UINT64_MAX - base)
+        return false;
+    *start = base + press->start_retrace;
+    if (press->length > UINT64_MAX - *start)
+        *end = UINT64_MAX;
+    else
+        *end = *start + press->length;
+    return true;
+}
+
 static u16 host_pad_buttons(u32 channel, u16 fallback) {
     if (g_live_takeover)
         return fallback;
@@ -4321,6 +6290,7 @@ static u16 host_pad_buttons(u32 channel, u16 fallback) {
     // 18,013 - caught by the milestone summary on the first run. It now only
     // contributes buttons; the fixed pulses below still take precedence and the
     // schedules above still survive.
+    bool explicit_script_press_active = false;
     if (channel == 0u && g_pad_script_count > 0u &&
         !g_save_route_script_suppressed) {
         for (unsigned i = 0u; i < g_pad_script_count; i++) {
@@ -4329,8 +6299,73 @@ static u16 host_pad_buttons(u32 channel, u16 fallback) {
                 g_host_retrace_count <
                     press->start_retrace + press->length) {
                 fallback = press->buttons;
+                explicit_script_press_active = true;
+                if (bomb_gameplay_neutral &&
+                    g_host_retrace_count == press_start) {
+                    fprintf(stderr,
+                        "[coop-bomb-test-input] retrace=%llu index=%u "
+                        "buttons=0x%04X relative=%u duration=%llu\n",
+                        (unsigned long long)g_host_retrace_count, i,
+                        (unsigned)press->buttons,
+                        press->relative_to_play_scene ? 1u : 0u,
+                        (unsigned long long)press->length);
+                }
+                if (boat_test_env != NULL &&
+                    strcmp(boat_test_env, "1") == 0 &&
+                    press_start == g_host_retrace_count) {
+                    static u32 boat_script_reports;
+                    if (boat_script_reports < 40u) {
+                        fprintf(stderr,
+                            "[coop-boat-pad-script] retrace=%llu index=%u "
+                            "buttons=0x%04X scene=%u relative=%u "
+                            "suppressed=%u\n",
+                            (unsigned long long)g_host_retrace_count, i,
+                            (unsigned)press->buttons,
+                            g_play_scene_reported ? 1u : 0u,
+                            press->relative_to_play_scene ? 1u : 0u,
+                            g_save_route_script_suppressed ? 1u : 0u);
+                        ++boat_script_reports;
+                    }
+                }
                 break;
             }
+        }
+    }
+    const char* allow_boat_jump =
+        getenv("BLUEWAKE_TEST_ALLOW_BOAT_JUMP");
+    if (channel == 0u && boat_gameplay_neutral &&
+        (g_coop_test_player_near_ship_owner != 0u ||
+         g_coop_test_player_near_own_ship) &&
+        g_host_retrace_count >=
+            g_coop_test_remote_boat_jump_start_retrace &&
+        g_host_retrace_count <
+            g_coop_test_remote_boat_jump_until_retrace &&
+        allow_boat_jump != NULL && strcmp(allow_boat_jump, "1") == 0) {
+        // Boat fixtures arm this after positioning Link beside a boat. Keep
+        // the A edge native and event-driven instead of guessing before setup.
+        fallback = 0x0100u;
+        explicit_script_press_active = true;
+        static u64 last_remote_boat_jump_report;
+        if (last_remote_boat_jump_report != g_host_retrace_count) {
+            last_remote_boat_jump_report = g_host_retrace_count;
+            fprintf(stderr,
+                "[coop-boat-pad-script] boat-test A pulse retrace=%llu\n",
+                (unsigned long long)g_host_retrace_count);
+        }
+    }
+    if (channel == 0u && g_coop_test_carry_auto_interact &&
+        g_coop_test_carry_auto_interact_start != 0u &&
+        g_host_retrace_count >= g_coop_test_carry_auto_interact_start &&
+        g_host_retrace_count < g_coop_test_carry_auto_interact_until) {
+        fallback = 0x0100u;
+        explicit_script_press_active = true;
+        if (g_host_retrace_count ==
+            g_coop_test_carry_auto_interact_start) {
+            fprintf(stderr,
+                "[coop-item-carry] event=auto-interact-a retrace=%llu "
+                "until=%llu reason=live-do-status-0x04\n",
+                (unsigned long long)g_host_retrace_count,
+                (unsigned long long)g_coop_test_carry_auto_interact_until);
         }
     }
     // The save route's own two buttons sit after the script so a press it
@@ -4380,6 +6415,17 @@ static u16 host_pad_buttons(u32 channel, u16 fallback) {
 static void host_note_live_input(const DolPadState* live) {
     if (g_live_takeover)
         return;
+    const char* force_script = getenv("BLUEWAKE_PAD_SCRIPT_FORCE");
+    if (g_pad_script_count != 0u && force_script != NULL &&
+        strcmp(force_script, "1") == 0) {
+        static bool reported_force_script;
+        if (!reported_force_script) {
+            fprintf(stderr,
+                    "[pad] live input takeover disabled by explicit test-script override\n");
+            reported_force_script = true;
+        }
+        return;
+    }
     // A resting stick with a little drift is not a person; a deflection of a
     // fifth of the travel or any button is.
     const int dead = 20;
@@ -4402,6 +6448,10 @@ static DolPadState host_pad_state(u32 channel, const DolPadState* source) {
         !g_save_route_script_suppressed) {
         for (unsigned i = 0u; i < g_pad_script_count; i++) {
             const BluewakePadScriptPress* press = &g_pad_script[i];
+            u64 press_start = 0u, press_end = 0u;
+            if (!host_pad_script_press_window(
+                    press, &press_start, &press_end))
+                continue;
             if (press->has_stick &&
                 g_host_retrace_count >= press->start_retrace &&
                 g_host_retrace_count < press->start_retrace + press->length) {
@@ -4411,6 +6461,8 @@ static DolPadState host_pad_state(u32 channel, const DolPadState* source) {
                     result.substick_x = press->substick_x;
                     result.substick_y = press->substick_y;
                 }
+                if (press->has_trigger_right)
+                    result.trigger_right = press->trigger_right;
                 break;
             }
         }
@@ -4983,6 +7035,106 @@ static void host_pad_trace(u32 channel, const DolPadState* pad, u16 buttons) {
         last.trigger_left == pad->trigger_left &&
         last.trigger_right == pad->trigger_right)
         return;
+    static uint8_t previous_b_down[BLUEWAKE_COOP_PLAYERS];
+    const uint8_t b_down = (input->buttons & 0x0200u) != 0u ? 1u : 0u;
+    if (previous_b_down[player_slot] == b_down)
+        return;
+    g_coop_combat_trace_link_input_pending[player_slot] = true;
+    const BlueWakeCoopTransform* player_transform =
+        &g_coop_frame.transforms[player_slot];
+    const BlueWakeCoopActorSnapshot* nearest_enemy = NULL;
+    double nearest_distance_sq = 0.0;
+    double nearest_dx = 0.0;
+    double nearest_dy = 0.0;
+    double nearest_dz = 0.0;
+    uint16_t enemy_profile_count = 0u;
+    uint16_t enemy_active_count = 0u;
+    uint16_t enemy_scene_match_count = 0u;
+    uint16_t enemy_finite_count = 0u;
+    const double player_x = host_f32(player_transform->position_bits[0]);
+    const double player_y = host_f32(player_transform->position_bits[1]);
+    const double player_z = host_f32(player_transform->position_bits[2]);
+    if (b_down != 0u) {
+        for (uint16_t i = 0u; i < g_coop_simulator_actor_count; ++i) {
+            const BlueWakeCoopActorSnapshot* candidate =
+                &g_coop_simulator_actors[i];
+            if (candidate->profile_name != BLUEWAKE_COOP_BOKOBLIN_PROFILE &&
+                candidate->profile_name != BLUEWAKE_COOP_MOBLIN_PROFILE &&
+                candidate->profile_name != BLUEWAKE_COOP_DARKNUT_PROFILE)
+                continue;
+            ++enemy_profile_count;
+            if (candidate->active != 0u)
+                ++enemy_active_count;
+            const bool candidate_scene_matches =
+                memcmp(candidate->stage_name,
+                       player_transform->stage_name,
+                       BLUEWAKE_COOP_STAGE_NAME_SIZE) == 0 &&
+                candidate->room == player_transform->room;
+            if (candidate_scene_matches)
+                ++enemy_scene_match_count;
+            const double candidate_x =
+                host_f32(candidate->position_bits[0]);
+            const double candidate_y =
+                host_f32(candidate->position_bits[1]);
+            const double candidate_z =
+                host_f32(candidate->position_bits[2]);
+            if (isfinite(candidate_x) && isfinite(candidate_y) &&
+                isfinite(candidate_z))
+                ++enemy_finite_count;
+            fprintf(stderr,
+                    "[coop-combat] enemy candidate player=%u "
+                    "id=0x%016llX profile=0x%04X active=%u "
+                    "stage=%.8s room=%d position=(%.1f,%.1f,%.1f) "
+                    "health=%d matches-stage=%u matches-room=%u\n",
+                    (unsigned)player_slot + 1u,
+                    (unsigned long long)candidate->actor_id,
+                    (unsigned)candidate->profile_name,
+                    (unsigned)candidate->active, candidate->stage_name,
+                    (int)candidate->room,
+                    (double)host_f32(candidate->position_bits[0]),
+                    (double)host_f32(candidate->position_bits[1]),
+                    (double)host_f32(candidate->position_bits[2]),
+                    (int)candidate->health,
+                    (unsigned)(memcmp(
+                        candidate->stage_name,
+                        player_transform->stage_name,
+                        BLUEWAKE_COOP_STAGE_NAME_SIZE) == 0),
+                    (unsigned)(candidate->room == player_transform->room));
+        }
+    }
+    if (player_transform->active != 0u && isfinite(player_x) &&
+        isfinite(player_y) && isfinite(player_z)) {
+        for (uint16_t i = 0u; i < g_coop_simulator_actor_count; ++i) {
+            const BlueWakeCoopActorSnapshot* candidate =
+                &g_coop_simulator_actors[i];
+            const bool enemy_profile =
+                candidate->profile_name == BLUEWAKE_COOP_BOKOBLIN_PROFILE ||
+                candidate->profile_name == BLUEWAKE_COOP_MOBLIN_PROFILE ||
+                candidate->profile_name == BLUEWAKE_COOP_DARKNUT_PROFILE;
+            if (candidate->active == 0u || !enemy_profile ||
+                candidate->room != player_transform->room ||
+                memcmp(candidate->stage_name, player_transform->stage_name,
+                       BLUEWAKE_COOP_STAGE_NAME_SIZE) != 0)
+                continue;
+            const double enemy_x = host_f32(candidate->position_bits[0]);
+            const double enemy_y = host_f32(candidate->position_bits[1]);
+            const double enemy_z = host_f32(candidate->position_bits[2]);
+            if (!isfinite(enemy_x) || !isfinite(enemy_y) ||
+                !isfinite(enemy_z))
+                continue;
+            const double dx = player_x - enemy_x;
+            const double dy = player_y - enemy_y;
+            const double dz = player_z - enemy_z;
+            const double distance_sq = dx * dx + dz * dz;
+            if (nearest_enemy == NULL || distance_sq < nearest_distance_sq) {
+                nearest_enemy = candidate;
+                nearest_distance_sq = distance_sq;
+                nearest_dx = dx;
+                nearest_dy = dy;
+                nearest_dz = dz;
+            }
+        }
+    }
     fprintf(stderr,
             "[pad-trace] retrace=%llu button=0x%04X stick=%d,%d c=%d,%d l=%u "
             "r=%u\n",
@@ -5017,9 +7169,32 @@ static void host_si_complete_pad_transfer(u32 control) {
         effective_pad.button = buttons;
         bluewake_dpad_menus_apply(&effective_pad);
         buttons = effective_pad.button;
+    } else {
+        DolPadState live_pad[4] = {{0}};
+        DolPadState merged_pad;
+        if (g_live_pad_enabled) {
+            (void)dol_platform_pad_read(live_pad);
+            bluewake_mouse_camera_pad(&live_pad[0]);
+        } else if (bluewake_mouse_camera_scripted()) {
+            bluewake_mouse_camera_pad(&live_pad[0]); // BLUEWAKE_STICK_TEST without a controller
+        }
+        host_note_live_input(&live_pad[0]);
+        const u32 source_channel =
+            g_coop_enabled && channel == 0u ? 0u : channel;
+        bluewake_pad_merge(g_live_takeover ? &live_pad[source_channel]
+                                           : &g_virtual_pad[source_channel],
+                           &live_pad[channel], &merged_pad);
+        effective_pad = host_pad_state(channel, &merged_pad);
+        buttons = host_pad_buttons(channel, effective_pad.button);
+        if (channel == 0u) { // the D-pad in the item screens, on what the game will read
+            effective_pad.button = buttons;
+            bluewake_dpad_menus_apply(&effective_pad);
+            buttons = effective_pad.button;
+        }
     }
     const DolPadState* pad = &effective_pad;
     host_pad_trace(channel, pad, buttons);
+    host_coop_combat_trace_pad_input(channel, buttons);
     u32 data0 = 0x09000000u; // SI_GC_CONTROLLER
     u32 data1 = 0u;
     if (input_length >= 8u) {
@@ -5117,6 +7292,20 @@ static void host_si_latch_pad_poll(void) {
         bluewake_mouse_camera_pad(&live_pad[0]); // BLUEWAKE_STICK_TEST without a controller
     }
     host_note_live_input(&live_pad[0]);
+    if (g_coop_enabled) {
+        DolPadState merged_local;
+        bluewake_pad_merge(g_live_takeover ? &live_pad[0] : &g_virtual_pad[0],
+                           &live_pad[0], &merged_local);
+        DolPadState local = host_pad_state(0u, &merged_local);
+        u16 local_buttons = host_pad_buttons(0u, local.button);
+        local.button = local_buttons;
+        bluewake_dpad_menus_apply(&local);
+        local_buttons = local.button;
+        if (!host_coop_sample(cpu, g_host_retrace_count, &local, local_buttons))
+            return;
+    }
+    if (channel_mask == 0u)
+        return;
     for (u32 channel = 0; channel < 4u; channel++) {
         if ((channel_mask & (1u << channel)) == 0u)
             continue;
@@ -5129,9 +7318,24 @@ static void host_si_latch_pad_poll(void) {
             effective_pad.button = buttons;
             bluewake_dpad_menus_apply(&effective_pad);
             buttons = effective_pad.button;
+            local_input = host_coop_ship_talk_input(cpu, channel, local_input);
+            effective_pad = host_coop_pad(local_input);
+            buttons = effective_pad.button;
+        } else {
+            DolPadState merged_pad;
+            bluewake_pad_merge(g_live_takeover ? &live_pad[channel] : &g_virtual_pad[channel],
+                               &live_pad[channel], &merged_pad);
+            effective_pad = host_pad_state(channel, &merged_pad);
+            buttons = host_pad_buttons(channel, effective_pad.button);
+            if (channel == 0u) { // the D-pad in the item screens, on what the game will read
+                effective_pad.button = buttons;
+                bluewake_dpad_menus_apply(&effective_pad);
+                buttons = effective_pad.button;
+            }
         }
         const DolPadState* pad = &effective_pad;
         host_pad_trace(channel, pad, buttons);
+        host_coop_combat_trace_pad_input(channel, buttons);
         if (g_input_log_enabled && channel == 0u)
             host_input_log_read(pad, buttons);
         if (g_pad_trace && channel == 0u && buttons != 0u &&
@@ -5850,6 +8054,94 @@ static void host_sync_vi_cycles(CPUState* cpu) {
     dol_vi_clock_advance(g_cycle_vi_clock, elapsed_cycles);
     while (dol_vi_clock_pop_retrace(g_cycle_vi_clock, NULL)) {
         g_host_retrace_count++;
+        host_coop_pickup_retry_finalizations(cpu);
+        // Use the actual VI/retrace path as the rendered owner's admission
+        // heartbeat. Link execute is not guaranteed while retail proc 0x98
+        // resolves its airborne-to-land transition, and waiting for a remote
+        // actor-spawn request can otherwise leave local input gated forever.
+        if (g_coop_enabled && !g_coop_simulator_mode)
+            (void)host_coop_control_admitted(cpu);
+        // Keep a bounded view of the admission facts even if Link execute
+        // never reaches host_coop_start_remote_actor. Otherwise the absence
+        // of spawn-gate logs cannot distinguish a closed gameplay gate from
+        // a guest that stopped scheduling its local player.
+        if (g_coop_enabled && g_coop_actor_spawn_enabled &&
+            g_coop_actor_trace_enabled && g_coop_control_probe_reports < 16u &&
+            g_host_retrace_count - g_coop_control_probe_retrace >= 120u) {
+            const u32 player = mem_read32(cpu, BLUEWAKE_GUEST_PLAYER);
+            const bool player_valid =
+                host_coop_guest_address(cpu, player + 0x318u, 4u) &&
+                host_coop_guest_address(cpu, 0x803C9EA2u, 1u);
+            char stage_name[BLUEWAKE_COOP_STAGE_NAME_SIZE + 1u] = {0};
+            const bool gameplay_stage =
+                host_coop_gameplay_stage(cpu, stage_name);
+            const u8 local_slot = bluewake_coop_client_slot();
+            const BlueWakeCoopTransform* local_transform =
+                local_slot < BLUEWAKE_COOP_PLAYERS
+                    ? &g_coop_frame.transforms[local_slot] : NULL;
+            const bool stage_agrees = gameplay_stage &&
+                local_transform != NULL && local_transform->active &&
+                memcmp(stage_name, local_transform->stage_name,
+                       BLUEWAKE_COOP_STAGE_NAME_SIZE) == 0;
+            const u32 probe_overlap_request =
+                mem_read32(cpu, 0x803F6160u);
+            const bool probe_overlap_request_valid =
+                probe_overlap_request >= 0x80000000u &&
+                host_coop_guest_address(cpu, probe_overlap_request, 0x20u);
+            const bool probe_overlap_pending =
+                probe_overlap_request_valid &&
+                mem_read16(cpu, probe_overlap_request + 0x04u) == 1u;
+            fprintf(stderr,
+                    "[coop-control] retrace=%llu pc=0x%08X lr=0x%08X "
+                    "thread=0x%08X player=0x%08X valid=%u stage=%.8s "
+                    "sync_stage=%.8s agrees=%u play_scene=%u event=%u "
+                    "demo=%u control=%u demo_type=%u overlap=%u "
+                    "terminal_phase=%u "
+                    "request=0x%08X request_valid=%u request_pending=%u "
+                    "ready=%u/%u\n",
+                    (unsigned long long)g_host_retrace_count, cpu->pc, cpu->lr,
+                    mem_read32(cpu, 0x800000E4u), player,
+                    player_valid ? 1u : 0u, stage_name,
+                    local_transform != NULL
+                        ? (const char*)local_transform->stage_name : "--------",
+                    stage_agrees ? 1u : 0u,
+                    g_play_scene_reported ? 1u : 0u,
+                    mem_read8(cpu, BLUEWAKE_GUEST_EVENT_MODE),
+                    mem_read32(cpu, 0x803C9E9Cu),
+                    player_valid ? mem_read16(cpu, player + 0x304u) : 0u,
+                    player_valid ? mem_read32(cpu, player + 0x314u) : 0u,
+                    mem_read8(cpu, 0x803C9EA2u),
+                    (unsigned)g_overlap_terminal_phase,
+                    probe_overlap_request,
+                    probe_overlap_request_valid ? 1u : 0u,
+                    probe_overlap_pending ? 1u : 0u,
+                    (unsigned)g_coop_phase5_ready_retraces,
+                    (unsigned)g_coop_control_ready_retraces);
+            g_coop_control_probe_retrace = g_host_retrace_count;
+            ++g_coop_control_probe_reports;
+        }
+        if (g_coop_frame_management_last_seen_retrace != 0u &&
+            g_host_retrace_count - g_coop_frame_management_last_seen_retrace >= 60u &&
+            g_host_retrace_count - g_coop_frame_management_stall_report_retrace >= 60u) {
+            fprintf(stderr,
+                    "[coop-frame] management idle retrace=%llu gap=%llu "
+                    "pc=0x%08X lr=0x%08X thread=0x%08X event=%u demo=%u\n",
+                    (unsigned long long)g_host_retrace_count,
+                    (unsigned long long)(g_host_retrace_count -
+                                         g_coop_frame_management_last_seen_retrace),
+                    cpu->pc, cpu->lr, mem_read32(cpu, 0x800000E4u),
+                    mem_read8(cpu, BLUEWAKE_GUEST_EVENT_MODE),
+                    mem_read32(cpu, 0x803C9E9Cu));
+            g_coop_frame_management_stall_report_retrace = g_host_retrace_count;
+        }
+        bluewake_coop_spawn_registration_observe(
+            g_coop_spawn_registration_pending,
+            mem_read8(cpu, BLUEWAKE_GUEST_EVENT_MODE) != 0u,
+            g_host_retrace_count, &g_coop_spawn_started_retrace);
+        // Link execute (the normal point that advances the spawn queue) can
+        // be suspended for a long game event. Expire stalled registration at
+        // the VI boundary too, so the timeout does not depend on that hook.
+        (void)host_coop_expire_pending_actor();
         host_log_music_stream(cpu);
         bluewake_audio_watch_retrace(cpu, g_host_retrace_count);
 #if BLUEWAKE_ENABLE_DEVELOPER_TRACING
@@ -5886,6 +8178,7 @@ static void host_sync_vi_cycles(CPUState* cpu) {
         }
                 host_si_latch_pad_poll();
                 host_input_chain_probe(cpu);
+                host_coop_trace_local_boat_state(cpu);
                 dol_interrupts_assert_vi_retrace(&g_interrupts);
                 if (g_delivery_safety_census_enabled &&
                     g_host_retrace_count >= 700u && g_host_retrace_count <= 900u) {
@@ -6103,6 +8396,20 @@ static void host_dsp_adapter_shutdown(void) {
 #endif
 
 static bool configure_virtual_pad(DolHeadlessBackend* backend) {
+    const char* clear_default_in_play =
+        getenv("BLUEWAKE_PAD_CLEAR_DEFAULT_IN_PLAY");
+    if (clear_default_in_play != NULL && clear_default_in_play[0] != '\0') {
+        if (strcmp(clear_default_in_play, "1") != 0) {
+            fprintf(stderr,
+                    "invalid BLUEWAKE_PAD_CLEAR_DEFAULT_IN_PLAY=%s\n",
+                    clear_default_in_play);
+            return false;
+        }
+        g_pad_clear_default_in_play = true;
+        fprintf(stderr,
+                "[pad] default fallback will clear after play scene\n");
+    }
+
     const char* buttons_env = getenv("BLUEWAKE_PAD_BUTTONS");
     if (buttons_env != NULL && buttons_env[0] != '\0') {
         char* end = NULL;
@@ -6570,6 +8877,7 @@ static bool configure_virtual_pad(DolHeadlessBackend* backend) {
             u64 start = 0u;
             u64 buttons = 0u;
             u64 length = 2u;
+            bool relative_to_play_scene = false;
             if (ok) {
                 start = strtoull(cursor, &end, 0);
                 ok = end != cursor && *end == ':';
@@ -6612,6 +8920,14 @@ static bool configure_virtual_pad(DolHeadlessBackend* backend) {
                 }
                 has_substick = ok;
             }
+            unsigned long trigger_right = 0u;
+            bool has_trigger_right = false;
+            if (ok && has_substick && *end == ':') {
+                cursor = end + 1;
+                trigger_right = strtoul(cursor, &end, 0);
+                ok = end != cursor && trigger_right <= 255u;
+                has_trigger_right = ok;
+            }
             if (ok)
                 ok = (*end == '\0' || *end == ',') && length > 0u;
             if (!ok) {
@@ -6627,12 +8943,15 @@ static bool configure_virtual_pad(DolHeadlessBackend* backend) {
             press->start_retrace = start;
             press->length = length;
             press->buttons = (u16)buttons;
+            press->relative_to_play_scene = relative_to_play_scene;
             press->has_stick = has_stick;
             press->stick_x = (s8)stick_x;
             press->stick_y = (s8)stick_y;
             press->has_substick = has_substick;
             press->substick_x = (s8)substick_x;
             press->substick_y = (s8)substick_y;
+            press->has_trigger_right = has_trigger_right;
+            press->trigger_right = (u8)trigger_right;
             cursor = (*end == ',') ? end + 1 : end;
         }
         fprintf(stderr, "[pad] script armed %u scheduled press(es)\n",
@@ -7925,6 +10244,8 @@ int main(int argc, char** argv) {
 #endif
     fprintf(stderr, "[gx] draw fusion %s\n",
             getenv("DOL_GX_FUSE") != NULL && getenv("DOL_GX_FUSE")[0] == '0' ? "off" : "on");
+    fprintf(stderr, "[build] coop_protocol=%u\n",
+            (unsigned)BLUEWAKE_COOP_PROTOCOL_VERSION);
     const char* host_root = host_resolve_root();
     char dylib_scratch[4096 + 128];
     g_host_packaged_app = host_bundle_defaults(dylib_scratch, sizeof dylib_scratch);
@@ -8230,6 +10551,7 @@ int main(int argc, char** argv) {
     // player through the player-execute site at 0x80122D30, which no run has
     // ever reached, so "controllable gameplay" had no instrument at all.
     const bool player_probe = getenv("BLUEWAKE_PLAYER_PROBE") != NULL;
+    g_player_probe_enabled = player_probe;
     bool opening_capture_requested = false;
     bool opening_capture_complete = false;
     // A human launch must see and hear the game. An explicit BLUEWAKE_RENDERER
@@ -8308,6 +10630,7 @@ int main(int argc, char** argv) {
         bluewake_hd_look_defaults();
         if (dol_aurora_initialize(argc, argv, &aurora_config)) {
             aurora_enabled = true;
+            g_aurora_renderer_enabled = true;
             // BLUEWAKE_LIVE_PAD=0 (test runs): the pad script alone, even with a
             // controller connected whose resting axes read as a person.
             const char* live_pad = getenv("BLUEWAKE_LIVE_PAD");
@@ -8358,10 +10681,24 @@ int main(int argc, char** argv) {
         return 1;
     }
     atexit(bluewake_card_runtime_close);
+    if (!host_coop_start(argc > 0 ? argv[0] : NULL, dylib_path)) {
+        bluewake_card_runtime_close();
+        if (aurora_enabled)
+            dol_aurora_shutdown();
+        return 1;
+    }
 
     /* All host callbacks and translated code use the same borrowed state. */
 #define cpu (*module_storage.cpu)
     if (!bw_module_cpu_init(&module_storage)) { fprintf(stderr, "cpu_init failed\n"); return 1; }
+    if (g_coop_actor_extended_heap) {
+        memset(g_coop_actor_exram, 0, sizeof g_coop_actor_exram);
+        cpu.exram = g_coop_actor_exram;
+        cpu.exram_size = sizeof g_coop_actor_exram;
+        fprintf(stderr,
+                "[coop-actor-heap] enabled 8 MiB guest ExRAM at 0x%08X\n",
+                BLUEWAKE_COOP_EXRAM_BASE);
+    }
     DolViClock vi_clock;
     dol_vi_clock_init(&vi_clock);
     dol_vi_clock_configure(&vi_clock, GUEST_CPU_CYCLES_PER_VI_RETRACE,
@@ -8471,6 +10808,8 @@ int main(int argc, char** argv) {
     BLUEWAKE_TRACE_ASSIGN(g_rel_lifecycle_trace,
                           "BLUEWAKE_TRACE_REL_LIFECYCLE");
     BLUEWAKE_TRACE_ASSIGN(g_rel_calls_trace, "BLUEWAKE_TRACE_REL_CALLS");
+    BLUEWAKE_TRACE_ASSIGN(g_rel_bss_write_trace,
+                          "BLUEWAKE_TRACE_REL_BSS_WRITE");
     BLUEWAKE_TRACE_ASSIGN(g_gx_entry_trace, "BLUEWAKE_TRACE_GX_ENTRY");
     BLUEWAKE_TRACE_ASSIGN(g_dispatch_terminal_trace,
                           "BLUEWAKE_TRACE_DISPATCH_TERMINAL");
@@ -9070,6 +11409,13 @@ int main(int argc, char** argv) {
         getenv("BLUEWAKE_RETURN_CENSUS") != NULL;
     g_frame_timing_enabled = getenv("BLUEWAKE_FRAME_TIMING") != NULL;
     g_perf_log_enabled = getenv("BLUEWAKE_PERF_LOG") != NULL;
+    g_dispatch_profile_enabled = getenv("BLUEWAKE_PROFILE_DISPATCH") != NULL &&
+        strcmp(getenv("BLUEWAKE_PROFILE_DISPATCH"), "0") != 0;
+    if (g_dispatch_profile_enabled) {
+        g_dispatch_profile_next_report_ns = perf_now_ns() + 5000000000ull;
+        fprintf(stderr, "[dispatch-profile] enabled stride=%u window=5s\n",
+                BLUEWAKE_DISPATCH_PROFILE_STRIDE);
+    }
     g_wall_pace_enabled = getenv("BLUEWAKE_WALL_PACE") != NULL &&
                           strcmp(getenv("BLUEWAKE_WALL_PACE"), "0") != 0;
     g_async_draw_done = getenv("BLUEWAKE_ASYNC_DRAW_DONE") == NULL ||
@@ -9255,6 +11601,9 @@ int main(int argc, char** argv) {
     u64 event_control_reset_entries = 0u;
     u64 event_control_end_proc_entries = 0u;
     u64 event_control_demo_end_entries = 0u;
+    u32 fixed_position_event_return_pc = 0u;
+    u64 fixed_position_event_calls = 0u;
+    u64 fixed_position_event_returns = 0u;
     bool event_control_state_seen = false;
     u8 event_control_last_mode = 0u;
     s16 event_control_last_event = -1;
@@ -9400,14 +11749,46 @@ int main(int argc, char** argv) {
     u64 scene_draw_first_after_retrace[4] = {
         UINT64_MAX, UINT64_MAX, UINT64_MAX, UINT64_MAX,
     };
+    u64 scene_draw_last_report_retrace = 0u;
     // Save states (see host_state_save): the requests, and a load before the
     // first guest instruction.
     const HostStateLoop state_loop = {&profile_prolog_called, &rel_prolog_sda_pending,
                                       &rel_prolog_saved_r13};
+    typedef struct {
+        u32 actor;
+        u32 return_pc;
+        u32 stack;
+        u32 thread;
+    } BlueWakeShipCreateTrace;
+    typedef struct {
+        u32 return_pc;
+        u32 stack;
+        u32 caller_lr;
+        u32 stage;
+        bool active;
+    } BlueWakeShipFactoryTrace;
+    static BlueWakeShipCreateTrace ship_create_traces[16];
+    static BlueWakeShipFactoryTrace ship_factory_traces[16];
+    static u32 ship_create_trace_reports;
+    static u32 ship_create_phase_reports;
+    static u32 ship_profile_method_trace_reports;
+    static u32 ship_member_dispatch_trace_reports;
+    static u32 ship_factory_trace_reports;
+    static u32 ship_factory_return_reports;
+    static u32 ship_create_trace_entry_pc;
+    static u32 ship_create_trace_entry_raw_pc;
     host_state_parse_requests();
     {
         const char* load_state = getenv("BLUEWAKE_LOAD_STATE");
         if (load_state != NULL && load_state[0] != '\0') {
+            const char* preserve_pad_env =
+                getenv("BLUEWAKE_PAD_PRESERVE_ON_LOAD");
+            const bool preserve_test_pad = preserve_pad_env != NULL &&
+                strcmp(preserve_pad_env, "1") == 0;
+            DolPadState test_pad[4];
+            const bool test_live_takeover = g_live_takeover;
+            if (preserve_test_pad)
+                memcpy(test_pad, g_virtual_pad, sizeof(test_pad));
             if (!host_state_load(load_state, &cpu, mod, &state_loop)) {
                 fprintf(stderr, "[state] BLUEWAKE_LOAD_STATE=%s failed\n", load_state);
                 bluewake_haptics_shutdown();
@@ -9417,9 +11798,28 @@ int main(int argc, char** argv) {
             }
         }
     }
+    static u64 joint_cb0_trace_next_retrace;
+    static bool joint_cb0_trace_pending;
+    static u32 joint_cb0_trace_return_pc;
+    static u32 joint_cb0_trace_actor;
+    static u32 joint_cb0_trace_joint;
+    static u32 joint_cb0_trace_thread;
     while ((max_blocks == 0ull || blocks < max_blocks) && !stop_reason &&
            (max_retraces == 0ull ||
             g_host_retrace_count < max_retraces)) {
+        if (g_coop_failed) {
+            fprintf(stderr,
+                    "[coop-failure] stop block=%llu pc=0x%08X "
+                    "retrace=%llu active-slot=%u ship-scopes=%u "
+                    "boarding=%u\n",
+                    (unsigned long long)blocks, cpu.pc,
+                    (unsigned long long)g_host_retrace_count,
+                    (unsigned)g_coop_active_actor_slot,
+                    (unsigned)g_coop_ship_binding_tracker.count,
+                    g_coop_ship_board_binding_attempt.active ? 1u : 0u);
+            stop_reason = "co-op session disconnected";
+            break;
+        }
         host_state_turn(&cpu, mod, &state_loop);
         host_skip_fast_refresh();  // a turn's host work (state loads, input) may have changed it
         g_current_host_block = blocks;
@@ -9499,6 +11899,52 @@ int main(int argc, char** argv) {
                     player_valid ? mem_read32(&cpu, probe_player + 0x314u) : 0u;
                 const u32 probe_proc =
                     player_valid ? mem_read32(&cpu, probe_player + 0x31D8u) : 0u;
+                // These retail Link fields are the final button state read by
+                // checkNextActionFromButton. Comparing them with the CPAD edge
+                // distinguishes a network/input conversion miss from an
+                // interaction/collision miss.
+                const u8 probe_item_trigger = player_valid
+                    ? mem_read8(&cpu, probe_player + 0x34C8u) : 0u;
+                const u8 probe_item_button = player_valid
+                    ? mem_read8(&cpu, probe_player + 0x34C9u) : 0u;
+                const u32 probe_equip_item = player_valid
+                    ? mem_read16(&cpu, probe_player + 0x3560u) : 0xFFFFu;
+                const u32 probe_anime_equip_item = player_valid
+                    ? mem_read16(&cpu, probe_player + 0x3562u) : 0xFFFFu;
+                const u32 probe_ready_item_button = player_valid
+                    ? mem_read8(&cpu, probe_player + 0x34BDu) : 0xFFu;
+                const u32 probe_mode_flags = player_valid
+                    ? mem_read32(&cpu, probe_player + 0x3618u) : 0xFFFFFFFFu;
+                const u32 probe_held_process_id = player_valid
+                    ? mem_read32(&cpu, probe_player + 0x318Cu) : 0xFFFFFFFFu;
+                const u32 probe_selected_x =
+                    mem_read8(&cpu, 0x803CA7DBu);
+                const u32 probe_saved_x = mem_read8(&cpu, 0x803C4C11u);
+                const u32 probe_saved_item_x = probe_saved_x < 21u
+                    ? mem_read8(&cpu, 0x803C4C44u + probe_saved_x) : 0xFFu;
+                const u8 probe_player_direction = player_valid
+                    ? mem_read8(&cpu, probe_player + 0x34B8u) : 0u;
+                const u8 probe_front_wall_type = player_valid
+                    ? mem_read8(&cpu, probe_player + 0x34B9u) : 0u;
+                const s32 probe_staff_index = player_valid
+                    ? (s32)mem_read32(&cpu, probe_player + 0x358Cu) : -1;
+                const u32 probe_staff_table =
+                    mem_read32(&cpu, 0x803C9EDCu);
+                const u32 probe_staff = player_valid &&
+                    probe_staff_index >= 0 && probe_staff_index < 4096 &&
+                    probe_staff_table >= 0x80000000u
+                    ? probe_staff_table + (u32)probe_staff_index * 0x50u
+                    : 0u;
+                const s32 probe_staff_cut = probe_staff != 0u
+                    ? (s32)mem_read32(&cpu, probe_staff + 0x38u) : -1;
+                const u32 probe_staff_action = probe_staff != 0u
+                    ? mem_read32(&cpu, probe_staff + 0x3Cu) : UINT32_MAX;
+                const s16 probe_staff_timer = probe_staff != 0u
+                    ? (s16)mem_read16(&cpu, probe_staff + 0x42u) : -1;
+                const u8 probe_staff_advance = probe_staff != 0u
+                    ? mem_read8(&cpu, probe_staff + 0x46u) : 0u;
+                const u8 probe_staff_has_action = probe_staff != 0u
+                    ? mem_read8(&cpu, probe_staff + 0x47u) : 0u;
                 const u32 probe_pos_x = mem_read32(&cpu, probe_player + 0x1F8u);
                 const u32 probe_pos_y = mem_read32(&cpu, probe_player + 0x1FCu);
                 const u32 probe_pos_z = mem_read32(&cpu, probe_player + 0x200u);
@@ -9519,6 +11965,145 @@ int main(int argc, char** argv) {
                 const u32 probe_stick_x = mem_read32(&cpu, 0x803A4DF0u);
                 const u32 probe_stick_y = mem_read32(&cpu, 0x803A4DF4u);
                 const u32 probe_stick_mag = mem_read32(&cpu, 0x803A4DF8u);
+                const u16 probe_cpad_hold = mem_read16(&cpu, 0x803A4E20u);
+                const u16 probe_cpad_trigger = mem_read16(&cpu, 0x803A4E22u);
+                // R's digital bit and analog pressure travel through separate
+                // retail paths. mDoCPd_Read derives the Link action lock from
+                // mTriggerRight; this lets a trace distinguish a missing
+                // pressure/lock from a later Movebox collision failure.
+                const u32 probe_trigger_right_bits =
+                    mem_read32(&cpu, 0x803A4E1Cu);
+                const u8 probe_r_hold_lock = mem_read8(&cpu, 0x803A4E27u);
+                const u8 probe_r_trigger_lock = mem_read8(&cpu, 0x803A4E28u);
+                // TWW's play state exposes these action prompts through
+                // dComIfGp_getRStatus/getDoStatus.  In retail GZLE01, play is
+                // at 0x803C5EA8 and mRStatus/mDoStatus are +0x492D/+0x492F.
+                // A Movebox can only enter PushPullWait after GRAB (0x11) is
+                // offered and the player supplies a fresh action-button edge.
+                const u8 probe_r_status = mem_read8(&cpu, 0x803CA7D5u);
+                const u8 probe_do_status = mem_read8(&cpu, 0x803CA7D7u);
+                // ZeldaRET GZLE01 d_a_player_main.h places mpAttnActorA at
+                // Link +0x31A4. procGrabReady_init consumes that pointer and
+                // calls fopAcM_setCarryNow on it; a generic prompt byte does
+                // not prove the nearby prop is actually selected.
+                const u32 probe_attention_actor =
+                    probe_player <= UINT32_MAX - 0x31A8u &&
+                    host_coop_guest_address(
+                        &cpu, probe_player + 0x31A4u, sizeof(u32))
+                        ? mem_read32(&cpu, probe_player + 0x31A4u) : 0u;
+                const bool probe_attention_is_drc_stone =
+                    probe_attention_actor >= 0x80000000u &&
+                    probe_attention_actor <= UINT32_MAX - 0x10u &&
+                    host_coop_guest_address(
+                        &cpu, probe_attention_actor + 0x0Eu, 2u) &&
+                    (mem_read16(&cpu, probe_attention_actor + 0x0Eu) ==
+                         BLUEWAKE_COOP_DRC_STONE_PROFILE ||
+                     mem_read16(&cpu, probe_attention_actor + 0x0Eu) ==
+                         BLUEWAKE_COOP_STONE2_PROFILE);
+                const bool carry_auto_interact_retry_due =
+                    g_coop_test_carry_auto_interact_last_press == 0u ||
+                    (g_host_retrace_count >=
+                         g_coop_test_carry_auto_interact_last_press &&
+                     g_host_retrace_count -
+                         g_coop_test_carry_auto_interact_last_press >= 60u);
+                const bool carry_observer_ready =
+                    (g_coop_frame.connected_player_mask & (1u << 1u)) != 0u &&
+                    g_coop_frame.transforms[1].active != 0u &&
+                    bluewake_coop_transforms_share_play_space(
+                        &g_coop_frame.transforms[0],
+                        &g_coop_frame.transforms[1]);
+                // A carry probe with an explicit Player 1 position must wait
+                // until that fixture has actually been applied. Otherwise its
+                // prompt-driven A edge can start an unrelated retail event at
+                // the save spawn before Link reaches the test prop.
+                const bool carry_has_player_one_position =
+                    g_coop_test_player_position_valid &&
+                    g_coop_test_player_position_slot == 0u;
+                if (carry_has_player_one_position &&
+                    g_coop_test_player_position_applied &&
+                    g_coop_control_ready_retraces < 8u)
+                    g_coop_test_carry_fixture_saw_control_loss = true;
+                const bool carry_position_fixture_ready =
+                    !carry_has_player_one_position ||
+                    (g_coop_test_player_position_applied &&
+                     g_coop_test_carry_fixture_saw_control_loss &&
+                     g_coop_control_ready_retraces >= 8u);
+                bool carry_auto_interact_confirmed =
+                    g_coop_carry_trace_process_id != 0u;
+                for (uint16_t carry_index = 0u;
+                     !carry_auto_interact_confirmed &&
+                     carry_index < g_coop_frame.actor_count;
+                     ++carry_index) {
+                    const BlueWakeCoopActorSnapshot* carry_actor =
+                        &g_coop_frame.actors[carry_index];
+                    if (carry_actor->profile_name ==
+                            BLUEWAKE_COOP_STONE2_PROFILE &&
+                        carry_actor->active != 0u &&
+                        carry_actor->carrier_player == 1u &&
+                        carry_actor->carry_prop != 0u)
+                        carry_auto_interact_confirmed = true;
+                }
+                if (g_coop_test_carry_auto_interact &&
+                    carry_auto_interact_confirmed)
+                    g_coop_test_carry_auto_interact_completed = true;
+                if (g_coop_test_carry_auto_interact &&
+                    (g_host_retrace_count % 120u) == 0u) {
+                    fprintf(stderr,
+                        "[coop-item-carry] prompt-state retrace=%llu "
+                        "r-status=0x%02X do-status=0x%02X "
+                        "attention=0x%08X attention-stone=%u "
+                        "observer-ready=%u player-valid=%u play=%u "
+                        "event=%u demo=%u confirmed=%u\n",
+                        (unsigned long long)g_host_retrace_count,
+                        (unsigned)probe_r_status,
+                        (unsigned)probe_do_status,
+                        (unsigned)probe_attention_actor,
+                        probe_attention_is_drc_stone ? 1u : 0u,
+                        carry_observer_ready ? 1u : 0u,
+                        player_valid ? 1u : 0u,
+                        g_play_scene_reported ? 1u : 0u,
+                        (unsigned)probe_event_mode,
+                        (unsigned)probe_demo_type,
+                        carry_auto_interact_confirmed ? 1u : 0u);
+                }
+                if (g_coop_test_carry_auto_interact &&
+                    !g_coop_test_carry_auto_interact_completed &&
+                    carry_auto_interact_retry_due &&
+                    g_coop_carry_trace_enabled && player_valid &&
+                    host_coop_local_gameplay_slot() == 0u &&
+                    carry_observer_ready && g_play_scene_reported &&
+                    carry_position_fixture_ready &&
+                    g_coop_control_ready_retraces >= 8u &&
+                    probe_event_mode == 0u && probe_demo_type == 0u &&
+                    // DRC's physical rock is THROWSTONE (0x01CC); Stone2
+                    // (0x01CD) is also used by the carry path. Movebox uses
+                    // RStatus 0x11. Require the prompt and a real DRC carry
+                    // target before injecting the test-only action edge.
+                    (probe_r_status == 0x11u ||
+                     probe_r_status == 0x0Fu) &&
+                    probe_attention_is_drc_stone &&
+                    !carry_auto_interact_confirmed) {
+                    g_coop_test_carry_auto_interact_last_press =
+                        g_host_retrace_count;
+                    g_coop_test_carry_auto_interact_start =
+                        g_host_retrace_count == UINT64_MAX
+                            ? UINT64_MAX : g_host_retrace_count + 1u;
+                    g_coop_test_carry_auto_interact_until =
+                        g_coop_test_carry_auto_interact_start > UINT64_MAX - 2u
+                            ? UINT64_MAX
+                            : g_coop_test_carry_auto_interact_start + 2u;
+                    fprintf(stderr,
+                        "[coop-item-carry] event=auto-interact-armed "
+                        "retrace=%llu start=%llu until=%llu "
+                        "do-status=0x%02X r-status=0x%02X\n",
+                        (unsigned long long)g_host_retrace_count,
+                        (unsigned long long)
+                            g_coop_test_carry_auto_interact_start,
+                        (unsigned long long)
+                            g_coop_test_carry_auto_interact_until,
+                        (unsigned)probe_do_status,
+                        (unsigned)probe_r_status);
+                }
                 // The scene-transition overlap object (0x803F6160) walks its own
                 // phase 0..6 while a scene handover runs and rests at phase 6
                 // once the handover is complete. It is the very object the
@@ -9655,6 +12240,31 @@ int main(int argc, char** argv) {
                     probe_stick_y,
                     probe_stick_mag,
                     player_overlap_phase_latch,
+                    (u32)probe_staff_index,
+                    (u32)probe_staff_cut,
+                    probe_staff_action,
+                    (u32)(s32)probe_staff_timer,
+                    (u32)probe_staff_advance | ((u32)probe_staff_has_action << 8),
+                    (u32)probe_cpad_hold,
+                    (u32)probe_cpad_trigger,
+                    (u32)probe_r_status,
+                    (u32)probe_do_status,
+                    (u32)probe_item_trigger,
+                    (u32)probe_item_button,
+                    probe_trigger_right_bits,
+                    (u32)probe_r_hold_lock,
+                    (u32)probe_r_trigger_lock,
+                    (u32)probe_player_direction,
+                    (u32)probe_front_wall_type,
+                    probe_host_actor,
+                    probe_equip_item,
+                    probe_anime_equip_item,
+                    probe_ready_item_button,
+                    probe_mode_flags,
+                    probe_held_process_id,
+                    probe_selected_x,
+                    probe_saved_x,
+                    probe_saved_item_x,
                 };
                 // A heartbeat, not a delta: while the play scene runs the probe
                 // also prints every 120 retraces, so a stationary player is
@@ -9674,8 +12284,18 @@ int main(int argc, char** argv) {
                         player_probe_last[slot] = probe_now[slot];
                     fprintf(stderr,
                             "[player-scene-state] retrace=%llu player=0x%08X "
+                            "host_actor=0x%08X host_same=%u "
                             "demo_type=%u demo_mode=%u proc=%u event_mode=%u "
                             "event=%d msg=%u pad_hold=0x%08X "
+                            "staff=%d cut=%d action=%u timer=%d advance=%u has_action=%u "
+                            "cpad_hold=0x%04X cpad_trigger=0x%04X "
+                              "trigger_right=%08X r_hold_lock=%u r_trigger_lock=%u "
+                              "direction=%u front_wall=%u "
+                            "r_status=0x%02X do_status=0x%02X "
+                            "item_trigger=0x%02X item_button=0x%02X "
+                            "equip=0x%04X animeEquip=0x%04X readyBtn=0x%02X "
+                            "modeFlags=0x%08X heldProcess=0x%08X "
+                            "selectedX=0x%02X savedX=%u savedItemX=0x%02X "
                             "pos=%08X,%08X,%08X "
                             "stick=%08X,%08X,%08X ovl=%u ovl_live=%u\n",
                             (unsigned long long)g_host_retrace_count,
@@ -9687,6 +12307,214 @@ int main(int argc, char** argv) {
                             probe_stick_y, probe_stick_mag,
                             player_overlap_phase_latch,
                             probe_overlap_phase_live);
+                    if (probe_event_mode != 0u && probe_event >= 0) {
+                        const u32 event_table =
+                            mem_read32(&cpu, 0x803C9ED8u);
+                        const u32 staff_table =
+                            mem_read32(&cpu, 0x803C9EDCu);
+                        if (event_table >= 0x80000000u &&
+                            staff_table >= 0x80000000u) {
+                            const u32 event = event_table +
+                                (u32)probe_event * 0xB0u;
+                            const u32 actor_count =
+                                mem_read32(&cpu, event + 0x7Cu);
+                            const u32 count = actor_count < 16u
+                                ? actor_count : 16u;
+                            for (u32 i = 0u; i < count; ++i) {
+                                const s32 actor_index = (s32)mem_read32(
+                                    &cpu, event + 0x2Cu + i * 4u);
+                                if (actor_index < 0 || actor_index >= 4096)
+                                    continue;
+                                const u32 event_staff = staff_table +
+                                    (u32)actor_index * 0x50u;
+                                char event_staff_name[33];
+                                for (u32 j = 0u; j < 32u; ++j) {
+                                    const u8 ch = mem_read8(
+                                        &cpu, event_staff + j);
+                                    event_staff_name[j] =
+                                        ch >= 0x20u && ch <= 0x7Eu
+                                        ? (char)ch : '\0';
+                                    if (event_staff_name[j] == '\0') {
+                                        memset(event_staff_name + j + 1u, 0,
+                                            sizeof(event_staff_name) - j - 1u);
+                                        break;
+                                    }
+                                }
+                                event_staff_name[32] = '\0';
+                                fprintf(stderr,
+                                    "[event-staff-live] event=%d index=%d "
+                                    "name=\"%s\" action=%u act_index=%u "
+                                    "timer=%d advance=%u has_action=%u\n",
+                                    (int)probe_event, (int)actor_index,
+                                    event_staff_name,
+                                    mem_read32(&cpu, event_staff + 0x38u),
+                                    mem_read32(&cpu, event_staff + 0x3Cu),
+                                    (s16)mem_read16(&cpu, event_staff + 0x42u),
+                                    (unsigned)mem_read8(&cpu, event_staff + 0x46u),
+                                    (unsigned)mem_read8(&cpu, event_staff + 0x47u));
+                            }
+
+                            // CAMERA staff actions can remain active while
+                            // the event-control record appears healthy. Capture
+                            // the actual dCamera_c event interpreter and
+                            // FIXEDPOS work state so a stalled authored camera
+                            // can be distinguished from missing game input.
+                            // Host retrace updates can advance by more than
+                            // one between these probe samples. A modulo window
+                            // can therefore be skipped forever (which hid the
+                            // camera pointer in the event-51 stall logs).
+                            static u64 camera_event_probe_last_retrace;
+                            if (probe_event == 51 &&
+                                g_host_retrace_count >=
+                                    camera_event_probe_last_retrace + 120u) {
+                                camera_event_probe_last_retrace =
+                                    g_host_retrace_count;
+                                const u32 camera_process =
+                                    mem_read32(&cpu, 0x803CA718u);
+                                if (camera_process >= 0x80000000u &&
+                                    camera_process <= 0x817FFFFFu) {
+                                    const u32 camera = camera_process + 0x244u;
+                                    const u32 event_data = camera + 0x3F8u;
+                                    const u32 fixed_pos = camera + 0x378u;
+                                    fprintf(stderr,
+                                        "[camera-event-state] retrace=%llu "
+                                        "camera_process=0x%08X camera=0x%08X "
+                                        "staff=%d e00=%u e08=0x%08X e0c=0x%08X "
+                                        "e10=%u e14=0x%08X e18=0x%08X "
+                                        "e1c=0x%08X e20=0x%08X e24=0x%08X "
+                                        "e28=0x%08X flags=0x%08X "
+                                        "cam_step=0x%08X cam_wait=0x%08X "
+                                        "cam_mode=0x%08X cam_latches=%u,%u,%u "
+                                        "event_checks=%d,%d,%d "
+                                        "cur_type=%d next_type=%d "
+                                        "fixed=(0x%08X,0x%08X,0x%08X,"
+                                        "0x%08X,0x%08X,0x%08X,"
+                                        "0x%08X,0x%08X,0x%08X) "
+                                        "fixed_state=%u\n",
+                                        (unsigned long long)g_host_retrace_count,
+                                        camera_process, camera,
+                                        (s32)mem_read32(&cpu, event_data + 0x04u),
+                                        (unsigned)mem_read8(&cpu, event_data),
+                                        mem_read32(&cpu, event_data + 0x08u),
+                                        mem_read32(&cpu, event_data + 0x0Cu),
+                                        (unsigned)mem_read8(&cpu, event_data + 0x10u),
+                                        mem_read32(&cpu, event_data + 0x14u),
+                                        mem_read32(&cpu, event_data + 0x18u),
+                                        mem_read32(&cpu, event_data + 0x1Cu),
+                                        mem_read32(&cpu, event_data + 0x20u),
+                                        mem_read32(&cpu, event_data + 0x24u),
+                                        mem_read32(&cpu, event_data + 0x28u),
+                                        mem_read32(&cpu, camera + 0x50Cu),
+                                        mem_read32(&cpu, camera + 0x11Cu),
+                                        mem_read32(&cpu, camera + 0x118u),
+                                        mem_read32(&cpu, camera + 0x108u),
+                                        (unsigned)mem_read8(&cpu, camera + 0x100u),
+                                        (unsigned)mem_read8(&cpu, camera + 0x101u),
+                                        (unsigned)mem_read8(&cpu, camera + 0x102u),
+                                        (int)mem_read32(&cpu, event_data + 0x20u),
+                                        (int)mem_read32(&cpu, event_data + 0x24u),
+                                        (int)mem_read32(&cpu, event_data + 0x28u),
+                                        (s32)mem_read32(&cpu, camera + 0x518u),
+                                        (s32)mem_read32(&cpu, camera + 0x51Cu),
+                                        mem_read32(&cpu, fixed_pos),
+                                        mem_read32(&cpu, fixed_pos + 0x04u),
+                                        mem_read32(&cpu, fixed_pos + 0x08u),
+                                        mem_read32(&cpu, fixed_pos + 0x0Cu),
+                                        mem_read32(&cpu, fixed_pos + 0x10u),
+                                        mem_read32(&cpu, fixed_pos + 0x14u),
+                                        mem_read32(&cpu, fixed_pos + 0x18u),
+                                        mem_read32(&cpu, fixed_pos + 0x1Cu),
+                                        mem_read32(&cpu, fixed_pos + 0x20u),
+                                        (unsigned)mem_read8(&cpu, fixed_pos + 0x24u));
+                                    for (u32 param = 0u; param < 8u; ++param) {
+                                        const u32 record = event_data + 0x2Cu +
+                                                           param * 0x14u;
+                                        char name[17];
+                                        for (u32 j = 0u; j < 16u; ++j) {
+                                            const u8 ch = mem_read8(
+                                                &cpu, record + j);
+                                            name[j] = ch >= 0x20u && ch <= 0x7Eu
+                                                ? (char)ch : '\0';
+                                            if (name[j] == '\0') {
+                                                memset(name + j + 1u, 0,
+                                                    sizeof(name) - j - 1u);
+                                                break;
+                                            }
+                                        }
+                                        name[16] = '\0';
+                                        fprintf(stderr,
+                                            "[camera-event-param] %u name=\"%s\" "
+                                            "value=0x%08X\n",
+                                            (unsigned)param, name,
+                                            mem_read32(&cpu, record + 0x10u));
+                                    }
+                                } else {
+                                    fprintf(stderr,
+                                        "[camera-event-pointer] retrace=%llu "
+                                        "event=%d staff=%d camera_process=0x%08X "
+                                        "camera_info_address=0x803CA718\n",
+                                        (unsigned long long)g_host_retrace_count,
+                                        (int)probe_event, (int)probe_staff_index,
+                                        camera_process);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Follow a scripted Bomb Bag edge through the retail item-use gate.
+        // This is opt-in test instrumentation: the state snapshots show the
+        // controller edge reaches Link, but not which retail gate declines it.
+        {
+            if (g_test_bomb_visual_trace_enabled &&
+                (cpu.pc == 0x8010CFB4u || cpu.pc == 0x8010CD34u ||
+                 cpu.pc == 0x8010C158u || cpu.pc == 0x8010C528u)) {
+                static u64 bomb_path_last_retrace[4];
+                static const u32 bomb_path_pcs[4] = {
+                    0x8010CFB4u, 0x8010CD34u, 0x8010C158u, 0x8010C528u
+                };
+                static const char* bomb_path_names[4] = {
+                    "checkItemChangeFromButton", "checkNewItemChange",
+                    "setAnimeEquipItem", "checkEquipAnime"
+                };
+                u32 path_index = 0u;
+                while (path_index < 4u && bomb_path_pcs[path_index] != cpu.pc)
+                    ++path_index;
+                const u32 player = cpu.gpr[3];
+                if (path_index < 4u &&
+                    g_host_retrace_count >= bomb_path_last_retrace[path_index] &&
+                    g_host_retrace_count - bomb_path_last_retrace[path_index] >= 1u &&
+                    player >= 0x80000000u &&
+                    host_coop_guest_address(&cpu, player, 0x361Cu)) {
+                    const u8 item_trigger = mem_read8(&cpu, player + 0x34C8u);
+                    const u32 selected_x = host_coop_guest_address(
+                            &cpu, 0x803CA7DBu, 1u)
+                        ? mem_read8(&cpu, 0x803CA7DBu) : 0xFFu;
+                    if (item_trigger != 0u ||
+                        (g_host_retrace_count >= 2058u &&
+                         g_host_retrace_count <= 2225u)) {
+                        bomb_path_last_retrace[path_index] = g_host_retrace_count;
+                        fprintf(stderr,
+                            "[coop-bomb-retail-path] retrace=%llu step=%s "
+                            "pc=0x%08X lr=0x%08X player=0x%08X arg4=0x%08X "
+                            "itemTrigger=0x%02X mode=0x%08X activeBombs=%u "
+                            "equip=0x%04X animeEquip=0x%04X readyBtn=0x%02X "
+                            "upperBck=0x%04X heldProcess=0x%08X "
+                            "heldActor=0x%08X proc=%u selectedX=0x%02X\n",
+                            (unsigned long long)g_host_retrace_count,
+                            bomb_path_names[path_index], cpu.pc, cpu.lr, player,
+                            cpu.gpr[4], (unsigned)item_trigger,
+                            mem_read32(&cpu, player + 0x3618u),
+                            (unsigned)mem_read8(&cpu, player + 0x34C7u),
+                            mem_read16(&cpu, player + 0x3560u),
+                            mem_read16(&cpu, player + 0x3562u),
+                            (unsigned)mem_read8(&cpu, player + 0x34BDu),
+                            mem_read16(&cpu, player + 0x301Cu),
+                            mem_read32(&cpu, player + 0x318Cu),
+                            mem_read32(&cpu, player + 0x3190u),
+                            mem_read32(&cpu, player + 0x31D8u), selected_x);
+                    }
                 }
             }
         }
@@ -10521,6 +13349,198 @@ int main(int argc, char** argv) {
                     mem_write32(&cpu, object + 0x10u, module);
                     host_register_rel_alias(&cpu, mod, module);
                     const u32 module_id = mem_read32(&cpu, module);
+                    if (module_id == COOP_GUEST_SHIP_REL_MODULE &&
+                        !host_activate_ship_profile(&cpu, module_id))
+                        fprintf(stderr,
+                                "[rel] ship-profile-repair skipped "
+                                "module=%u profile-list=0x%08X\n",
+                                module_id,
+                                mem_read32(&cpu, 0x803F6A68u));
+                    if (strcmp(module_name, "d_a_kamome") == 0) {
+                        // zeldaret/tww d_a_kamome.cpp places anm_init at
+                        // text offset 0xEC. Observe its stable resource IDs
+                        // before they become process-local asset pointers.
+                        g_coop_kamome_anm_init_pc =
+                            host_rel_alias_linked_function(module_id, 1u,
+                                                           0xECu);
+                        // d_a_kamome.cpp: kamome_pos_move begins at text
+                        // offset 0xCAC. Intercept its entry after each actor
+                        // variant has selected mTargetPos, but before that
+                        // point is consumed for steering and translation.
+                        g_coop_kamome_pos_move_pc =
+                            host_rel_alias_linked_function(module_id, 1u,
+                                                           0xCACu);
+                        // ZeldaRET GZLE01 d_a_kamome.cpp: daKamome_Draw is
+                        // the actor's own draw callback at text offset 0xB84.
+                        // Trace here rather than Link's draw callback so a
+                        // remote bird's native render eligibility is visible.
+                        g_coop_kamome_draw_pc =
+                            host_rel_alias_linked_function(module_id, 1u,
+                                                           0xB84u);
+                        g_coop_kamome_text_start =
+                            g_coop_kamome_draw_pc >= 0xB84u
+                                ? g_coop_kamome_draw_pc - 0xB84u : 0u;
+                        g_coop_kamome_module_id = module_id;
+                        fprintf(stderr,
+                                "[coop-kamome-anm-probe] module=%u entry=0x%08X pos-move=0x%08X draw=0x%08X\n",
+                                module_id, g_coop_kamome_anm_init_pc,
+                                g_coop_kamome_pos_move_pc,
+                                g_coop_kamome_draw_pc);
+                    }
+                    if (strcmp(module_name, "d_a_kn") == 0) {
+                        // ZeldaRET GZLE01 d_a_kn.cpp places anm_init at
+                        // REL text +0x120. Capture the resource ID before it
+                        // becomes a per-process animation pointer.
+                        g_coop_kn_anm_init_pc =
+                            host_rel_alias_linked_function(module_id, 1u,
+                                                           0x120u);
+                        g_coop_kn_module_id = module_id;
+                        fprintf(stderr,
+                                "[coop-crab-anm-probe] module=%u entry=0x%08X\n",
+                                module_id, g_coop_kn_anm_init_pc);
+                    }
+                    if (strcmp(module_name, "d_a_nz") == 0) {
+                        // GZLE01 d_a_nz::anm_init is at REL text +0x2864.
+                        // Hook 59 captures its scalar request; retain this
+                        // module ID so replicas can call their local copy.
+                        g_coop_nz_module_id = module_id;
+                    }
+                    if (strcmp(module_name, "d_a_kb") == 0) {
+                        // ZeldaRET GZLE01 d_a_kb.cpp: pl_attack_hit_check
+                        // begins at REL text +0x1268. Its mSph target record
+                        // names the local attacker's process ID before the
+                        // retail handler consumes the collision.
+                        g_coop_kb_pl_attack_hit_check_pc =
+                            host_rel_alias_linked_function(module_id, 1u,
+                                                           0x1268u);
+                        // ZeldaRET GZLE01 d_a_kb.cpp: anm_init begins at REL
+                        // text +0x78. Capture resource IDs/timing before the
+                        // local Kb pointers are installed in mpMorf.
+                        g_coop_kb_anm_init_pc =
+                            host_rel_alias_linked_function(module_id, 1u,
+                                                           0x78u);
+                        // ZeldaRET GZLE01 d_a_kb.cpp: normal_move starts at
+                        // REL text +0x2834. Intercept +0x2860 immediately
+                        // before its first m45C.x read so the authoritative
+                        // roam target drives local steering and translation.
+                        g_coop_kb_normal_move_target_pc =
+                            host_rel_alias_linked_function(module_id, 1u,
+                                                           0x2860u);
+                        g_coop_kb_module_id = module_id;
+                        fprintf(stderr,
+                                "[coop-pig-target-hook] module=%u hit-check=0x%08X anm-init=0x%08X pre-read=0x%08X\n",
+                                module_id,
+                                g_coop_kb_pl_attack_hit_check_pc,
+                                g_coop_kb_anm_init_pc,
+                                g_coop_kb_normal_move_target_pc);
+                    }
+                    if (strcmp(module_name, "d_a_bk") == 0) {
+                        // ZeldaRET GZLE01 d_a_bk symbols place
+                        // damage_check at REL text +0xB324. This is the
+                        // Bokoblin's retail attack-reaction path.
+                        // Its anm_init begins at REL text +0xEC; replicas
+                        // re-enter it only when the active BCK differs.
+                        g_coop_bk_anm_init_pc =
+                            host_rel_alias_linked_function(module_id, 1u,
+                                                           0xECu);
+                        g_coop_bk_module_id = module_id;
+                        g_coop_bk_damage_check_pc =
+                            host_rel_alias_linked_function(module_id, 1u,
+                                                           0xB324u);
+                        g_coop_bk_damage_check_raw_pc =
+                            host_rel_alias_raw_function(module_id, 1u,
+                                                        0xB324u);
+                        fprintf(stderr,
+                                "[coop-combat-trace] bokoblin module=%u damage-check-linked=0x%08X raw=0x%08X\n",
+                                module_id, g_coop_bk_damage_check_pc,
+                                g_coop_bk_damage_check_raw_pc);
+                    }
+                    if (strcmp(module_name, "d_a_mo2") == 0) {
+                        // zeldaret/tww d_a_mo2.cpp places anm_init at text
+                        // offset 0x1E8. Capture requested resource IDs and
+                        // timing before they become local REL pointers.
+                        g_coop_moblin_anm_init_pc =
+                            host_rel_alias_linked_function(module_id, 1u,
+                                                           0x1E8u);
+                        g_coop_moblin_module_id = module_id;
+                        fprintf(stderr,
+                                "[coop-moblin-anm-probe] module=%u entry=0x%08X\n",
+                                module_id, g_coop_moblin_anm_init_pc);
+                    }
+                    if (strcmp(module_name, "d_a_tn") == 0) {
+                        // ZeldaRET GZLE01 d_a_tn.cpp places the Darknut body
+                        // anm_init at REL text +0xEC. Capture stable resource
+                        // indices before they become local animation pointers.
+                        g_coop_darknut_anm_init_pc =
+                            host_rel_alias_linked_function(module_id, 1u,
+                                                           0xECu);
+                        g_coop_darknut_tate_anm_init_pc =
+                            host_rel_alias_linked_function(module_id, 1u,
+                                                           0x220u);
+                        g_coop_darknut_yoroi_anm_init_pc =
+                            host_rel_alias_linked_function(module_id, 1u,
+                                                           0x2D4u);
+                        g_coop_darknut_module_id = module_id;
+                        for (u32 alias_index = g_rel_alias_count;
+                             alias_index > 0u; --alias_index) {
+                            const BlueWakeRelAlias* alias =
+                                &g_rel_aliases[alias_index - 1u];
+                            if (alias->module_id == module_id &&
+                                alias->section_index == 1u) {
+                                g_coop_darknut_text_start =
+                                    alias->linked_start;
+                                g_coop_darknut_text_end =
+                                    alias->linked_start + alias->text_size;
+                                break;
+                            }
+                        }
+                        fprintf(stderr,
+                                "[coop-darknut-anm] module=%u text=0x%08X-0x%08X body=0x%08X shield=0x%08X armor=0x%08X\n",
+                                module_id, g_coop_darknut_text_start,
+                                g_coop_darknut_text_end,
+                                g_coop_darknut_anm_init_pc,
+                                g_coop_darknut_tate_anm_init_pc,
+                                g_coop_darknut_yoroi_anm_init_pc);
+                    }
+                    if (strcmp(module_name, "d_a_am2") == 0) {
+                        // zeldaret d_a_am2.cpp: anm_init at text offset 0x374.
+                        // Cache stable clip/timing values before REL resource
+                        // pointers are installed into the actor's McaMorf.
+                        g_coop_armos_anm_init_pc =
+                            host_rel_alias_linked_function(module_id, 1u,
+                                                           0x374u);
+                        g_coop_armos_module_id = module_id;
+                        fprintf(stderr,
+                                "[coop-armos-anm-probe] module=%u entry=0x%08X\n",
+                                module_id, g_coop_armos_anm_init_pc);
+                    }
+                    if (strcmp(module_name, "d_a_wz") == 0) {
+                        // ZeldaRET GZLE01 d_a_wz.cpp: anm_init at text +0x8C0.
+                        // Cache the scalar resource/timing arguments; REL
+                        // animation pointers remain local to each process.
+                        g_coop_wizzrobe_anm_init_pc =
+                            host_rel_alias_linked_function(module_id, 1u,
+                                                           0x8C0u);
+                        g_coop_wizzrobe_module_id = module_id;
+                        fprintf(stderr,
+                                "[coop-wizzrobe-anm-probe] module=%u entry=0x%08X\n",
+                                module_id, g_coop_wizzrobe_anm_init_pc);
+                    }
+                    if (strcmp(module_name, "d_a_st") == 0) {
+                        // ZeldaRET GZLE01 d_a_st.cpp: body/head anm_init
+                        // entries at text offsets 0xBE8 and 0xD10.
+                        g_coop_st_body_anm_init_pc =
+                            host_rel_alias_linked_function(module_id, 1u,
+                                                           0xBE8u);
+                        g_coop_st_head_anm_init_pc =
+                            host_rel_alias_linked_function(module_id, 1u,
+                                                           0xD10u);
+                        g_coop_st_module_id = module_id;
+                        fprintf(stderr,
+                                "[coop-stalfos-anm-probe] module=%u body=0x%08X head=0x%08X\n",
+                                module_id, g_coop_st_body_anm_init_pc,
+                                g_coop_st_head_anm_init_pc);
+                    }
                     host_zero_rel_bss(&cpu, rel_data, rel_data_count, module_id);
                     if (module_id == 1u)
                     {
@@ -10534,6 +13554,20 @@ int main(int argc, char** argv) {
                     if (module_id == 1u && !profile_prolog_called)
                         profile_prolog_called = host_activate_rel_profile_list(
                             &cpu, rel_data, rel_data_count, module_id);
+                    if (strcmp(module_name, "d_a_obj_movebox") == 0) {
+                        g_coop_movebox_module_id = module_id;
+                        g_coop_movebox_module_control = module;
+                        bool raw_module_target = false;
+                        const u32 set_mtx =
+                            host_coop_movebox_set_mtx_target(
+                                &cpu, &raw_module_target);
+                        fprintf(stderr,
+                                "[rel] movebox dispatch module=%u set_mtx=0x%08X source=%s control=0x%08X\n",
+                                module_id, set_mtx,
+                                set_mtx == 0u ? "unavailable" :
+                                    raw_module_target ? "loaded-rel" : "alias",
+                                module);
+                    }
                     fprintf(stderr,
                             "[rel] archived resource materialized name=\"%s\" "
                             "guest=0x%08X size=%u source=private-derived-rel\n",
@@ -11348,6 +14382,55 @@ int main(int argc, char** argv) {
             cpu.pc == 0x80074324u)
             event_run_proc_entries++;
         if (g_player_trace || g_event_confirm_target >= 0) {
+            // GZLE01 dCamera_c::fixedPositionEvCamera entry and caller return.
+            // Pairing the exact return with its entry tells us whether the
+            // authored FIXEDPOS action is still computing or is being held by
+            // the event manager after the camera reports completion.
+            if (cpu.pc == 0x800B2680u || cpu.pc == 0xC00B2680u) {
+                fixed_position_event_return_pc = cpu.lr;
+                ++fixed_position_event_calls;
+                if (fixed_position_event_calls <= 8u ||
+                    fixed_position_event_calls % 120u == 0u) {
+                    const u32 camera = cpu.gpr[3];
+                    fprintf(stderr,
+                        "[fixedpos-camera-call] call=%llu camera=0x%08X "
+                        "return_pc=0x%08X active=%u pause=%u staff=%d "
+                        "event_data=(0x%08X,0x%08X,0x%08X,0x%08X) "
+                        "fixed=(0x%08X,0x%08X,0x%08X,0x%08X,0x%08X,0x%08X) "
+                        "retraces=%llu\n",
+                        (unsigned long long)fixed_position_event_calls,
+                        camera, fixed_position_event_return_pc,
+                        (unsigned)mem_read8(&cpu, camera + 0x04u),
+                        (unsigned)mem_read8(&cpu, camera + 0x05u),
+                        (s32)mem_read32(&cpu, camera + 0x3FCu),
+                        mem_read32(&cpu, camera + 0x408u),
+                        mem_read32(&cpu, camera + 0x40Cu),
+                        mem_read32(&cpu, camera + 0x410u),
+                        mem_read32(&cpu, camera + 0x414u),
+                        mem_read32(&cpu, camera + 0x378u),
+                        mem_read32(&cpu, camera + 0x37Cu),
+                        mem_read32(&cpu, camera + 0x380u),
+                        mem_read32(&cpu, camera + 0x384u),
+                        mem_read32(&cpu, camera + 0x390u),
+                        mem_read32(&cpu, camera + 0x39Cu),
+                        (unsigned long long)g_host_retrace_count);
+                }
+            }
+            if (fixed_position_event_return_pc != 0u &&
+                cpu.pc == fixed_position_event_return_pc) {
+                ++fixed_position_event_returns;
+                if (fixed_position_event_returns <= 8u ||
+                    fixed_position_event_returns % 120u == 0u) {
+                    fprintf(stderr,
+                        "[fixedpos-camera-return] call=%llu result=%u "
+                        "return_pc=0x%08X retraces=%llu\n",
+                        (unsigned long long)fixed_position_event_returns,
+                        cpu.gpr[3] != 0u ? 1u : 0u,
+                        fixed_position_event_return_pc,
+                        (unsigned long long)g_host_retrace_count);
+                }
+                fixed_position_event_return_pc = 0u;
+            }
             if (cpu.pc == 0xC0D615C4u)
                 aj_event_order_entries++;
             if (cpu.pc == 0x8006FEE8u || cpu.pc == 0xC006FEE8u)
@@ -11423,6 +14506,12 @@ int main(int argc, char** argv) {
             event_control_last_mode = control_mode;
             event_control_last_event = control_event;
         }
+        const bool test_route_control_ready =
+            g_player_waypoint_configured && g_play_scene_reported &&
+            player_actor >= 0x80000000u &&
+            mem_read8(&cpu, BLUEWAKE_GUEST_EVENT_MODE) == 0u &&
+            mem_read16(&cpu, player_actor + 0x304u) == 0u &&
+            mem_read32(&cpu, player_actor + 0x314u) == 0u;
         const bool player_state_ready =
             g_overlap_terminal_phase == 6u && player_actor >= 0x80000000u &&
             mem_read8(&cpu, 0x803C9EA2u) == 0u;
@@ -13126,6 +16215,34 @@ int main(int argc, char** argv) {
                 room_pending_phase_reports++;
             }
         }
+        if (ship_create_phase_reports < 128u && g_coop_enabled &&
+            (cpu.pc == 0x80040648u || cpu.pc == 0x8004069Cu ||
+             cpu.pc == 0x80040704u || cpu.pc == 0x8004073Cu ||
+             cpu.pc == 0x80040794u || cpu.pc == 0x800407ECu) &&
+            cpu.gpr[3] >= 0x80000000u) {
+            const u32 request = cpu.gpr[3];
+            const u32 process_id = mem_read32(&cpu, request + 0x3Cu);
+            if (mem_read16(&cpu, request + 0x50u) ==
+                    BLUEWAKE_COOP_SHIP_PROFILE) {
+                const u32 actor = mem_read32(&cpu, request + 0x40u);
+                const bool actor_readable = actor != 0u &&
+                    host_coop_guest_address(&cpu, actor, 0xB8u);
+                fprintf(stderr,
+                    "[coop-boat-create] phase-entry pc=0x%08X "
+                    "request=0x%08X process=%08X "
+                    "actor=%08X actor-profile=%04X actor-init=%02X "
+                    "actor-methods=%08X params=%08X callback=%08X "
+                    "lr=%08X retrace=%llu\n",
+                    cpu.pc, request, process_id, actor,
+                    actor_readable ? mem_read16(&cpu, actor + 0x08u) : 0u,
+                    actor_readable ? mem_read8(&cpu, actor + 0x0Cu) : 0u,
+                    actor_readable ? mem_read32(&cpu, actor + 0xA8u) : 0u,
+                    actor_readable ? mem_read32(&cpu, actor + 0xB0u) : 0u,
+                    mem_read32(&cpu, request + 0x58u), cpu.lr,
+                    (unsigned long long)g_host_retrace_count);
+                ++ship_create_phase_reports;
+            }
+        }
         if (room_final_pending_reports < 32u &&
             (cpu.pc == 0x80040648u || cpu.pc == 0x8004069Cu ||
              cpu.pc == 0x80040704u || cpu.pc == 0x8004073Cu ||
@@ -14107,6 +17224,7 @@ int main(int argc, char** argv) {
         }
         const u32 dispatch_input_pc = cpu.pc;
         const u32 dispatch_input_lr = cpu.lr;
+        const u32 dispatch_input_sp = cpu.gpr[1];
         const u32 dispatch_input_r3 = cpu.gpr[3];
         const u32 dispatch_input_r4 = cpu.gpr[4];
         const u32 dispatch_input_r30 = cpu.gpr[30];
@@ -14116,6 +17234,31 @@ int main(int argc, char** argv) {
         const u32 dispatch_input_msr = cpu.msr;
         const u32 dispatch_input_srr0 = cpu.srr0;
         const u32 dispatch_input_srr1 = cpu.srr1;
+        const u32 dispatch_input_thread = mem_read32(&cpu, 0x800000E4u);
+        if (g_coop_enabled && g_coop_pose_trace_enabled &&
+            !g_coop_simulator_mode && joint_cb0_trace_pending &&
+            dispatch_input_pc == joint_cb0_trace_return_pc &&
+            dispatch_input_thread == joint_cb0_trace_thread) {
+            host_coop_trace_joint_cb0(&cpu, "return",
+                joint_cb0_trace_actor, joint_cb0_trace_joint,
+                dispatch_input_sp, dispatch_input_thread);
+            joint_cb0_trace_pending = false;
+        }
+        if (g_coop_enabled && g_coop_pose_trace_enabled &&
+            !g_coop_simulator_mode && dispatch_input_pc == 0x80103C40u &&
+            dispatch_input_r3 == g_coop_local_player &&
+            dispatch_input_r4 == 12u &&
+            !joint_cb0_trace_pending && dispatch_input_lr != 0u &&
+            g_host_retrace_count >= joint_cb0_trace_next_retrace) {
+            joint_cb0_trace_next_retrace = g_host_retrace_count + 30u;
+            host_coop_trace_joint_cb0(&cpu, "entry", dispatch_input_r3,
+                dispatch_input_r4, dispatch_input_sp, dispatch_input_thread);
+            joint_cb0_trace_pending = true;
+            joint_cb0_trace_return_pc = dispatch_input_lr;
+            joint_cb0_trace_actor = dispatch_input_r3;
+            joint_cb0_trace_joint = dispatch_input_r4;
+            joint_cb0_trace_thread = dispatch_input_thread;
+        }
         unsigned scene_draw_index = 4u;
         switch (dispatch_input_pc) {
         case 0x800D8DB8u: scene_draw_index = 0u; break; /* daBg_Draw */
@@ -14133,6 +17276,18 @@ int main(int argc, char** argv) {
                     scene_draw_first_after_retrace[scene_draw_index] =
                         g_host_retrace_count;
             }
+        }
+        if (g_coop_enabled && g_coop_simulator_mode &&
+            g_host_retrace_count >= scene_draw_last_report_retrace + 600u) {
+            scene_draw_last_report_retrace = g_host_retrace_count;
+            fprintf(stderr,
+                    "[coop-simulator] scene draw entries retrace=%llu "
+                    "bg=%llu sky=%llu cloud=%llu sea=%llu\n",
+                    (unsigned long long)g_host_retrace_count,
+                    (unsigned long long)scene_draw_after_play[0],
+                    (unsigned long long)scene_draw_after_play[1],
+                    (unsigned long long)scene_draw_after_play[2],
+                    (unsigned long long)scene_draw_after_play[3]);
         }
         if (g_audio_object_watch && audio_message_return_reported &&
             audio_scheduler_reports < 160u &&
@@ -14680,6 +17835,918 @@ int main(int argc, char** argv) {
         g_heap_write_watch_late = blocks >= 7000000ull;
         g_heap_write_watch_dispatch_pc = dispatch_input_pc;
         host_alias_rel_pc(&cpu);
+        if (g_coop_combat_trace_enabled &&
+            g_coop_darknut_text_start != 0u &&
+            g_coop_darknut_text_end > g_coop_darknut_text_start) {
+            const bool input_in_darknut_text =
+                dispatch_input_pc >= g_coop_darknut_text_start &&
+                dispatch_input_pc < g_coop_darknut_text_end;
+            const bool output_in_darknut_text =
+                cpu.pc >= g_coop_darknut_text_start &&
+                cpu.pc < g_coop_darknut_text_end;
+            if ((input_in_darknut_text || output_in_darknut_text) &&
+                g_coop_darknut_module_pc_probe_reports < 32u) {
+                const u32 actor = dispatch_input_r3;
+                const bool actor_valid =
+                    host_coop_guest_address(&cpu, actor, 0x10u);
+                fprintf(stderr,
+                    "[coop-darknut-module-pc] input=%08X output=%08X "
+                    "input-offset=%08X output-offset=%08X r3=%08X "
+                    "profile=%04X r4=%08X\n",
+                    dispatch_input_pc, cpu.pc,
+                    input_in_darknut_text
+                        ? dispatch_input_pc - g_coop_darknut_text_start
+                        : UINT32_MAX,
+                    output_in_darknut_text
+                        ? cpu.pc - g_coop_darknut_text_start : UINT32_MAX,
+                    actor,
+                    actor_valid ? mem_read16(&cpu, actor + 0x0Eu) : 0u,
+                    dispatch_input_r4);
+                ++g_coop_darknut_module_pc_probe_reports;
+            }
+        }
+        if (g_coop_wildlife_trace_enabled &&
+            g_coop_kamome_text_start != 0u &&
+            cpu.pc >= g_coop_kamome_text_start + 0xB60u &&
+            cpu.pc < g_coop_kamome_text_start + 0xC20u &&
+            g_coop_kamome_draw_pc_report_count <
+                sizeof(g_coop_kamome_draw_pc_reports) /
+                    sizeof(g_coop_kamome_draw_pc_reports[0])) {
+            bool already_reported = false;
+            for (u32 i = 0u; i < g_coop_kamome_draw_pc_report_count; ++i)
+                already_reported |=
+                    g_coop_kamome_draw_pc_reports[i] == cpu.pc;
+            if (!already_reported) {
+                const u32 actor = cpu.gpr[3];
+                const bool actor_valid =
+                    host_coop_guest_address(&cpu, actor, 0x290u);
+                g_coop_kamome_draw_pc_reports[
+                    g_coop_kamome_draw_pc_report_count++] = cpu.pc;
+                fprintf(stderr,
+                    "[coop-kamome-pc] pc=%08X input=%08X offset=%08X "
+                    "target=%08X r3=%08X profile=%04X lr=%08X\n",
+                    cpu.pc, dispatch_input_pc,
+                    cpu.pc - g_coop_kamome_text_start,
+                    g_coop_kamome_draw_pc, actor,
+                    actor_valid ? mem_read16(&cpu, actor + 0x0Eu) : 0u,
+                    cpu.lr);
+            }
+        }
+        // Earlier boat traces found the SHIP REL loaded and its profile
+        // repaired, but no daShip_Create entry. Trace the native factory
+        // boundary so a future run can distinguish an absent spawn request
+        // from a rejected/failed factory call. Do not synthesize the global
+        // ship pointer: Link's retail procedures dereference the real actor.
+        for (u32 i = 0u; i < sizeof(ship_factory_traces) /
+                               sizeof(ship_factory_traces[0]); ++i) {
+            BlueWakeShipFactoryTrace* trace = &ship_factory_traces[i];
+            if (!trace->active || trace->return_pc != dispatch_input_pc ||
+                trace->stack != dispatch_input_sp)
+                continue;
+            fprintf(stderr,
+                    "[coop-boat-factory] return result=0x%08X "
+                    "caller=0x%08X return=0x%08X sp=0x%08X "
+                    "stageWord=0x%08X retrace=%llu\n",
+                    dispatch_input_r3, trace->caller_lr, trace->return_pc,
+                    dispatch_input_sp, trace->stage,
+                    (unsigned long long)g_host_retrace_count);
+            memset(trace, 0, sizeof(*trace));
+            ++ship_factory_return_reports;
+            break;
+        }
+        if (g_coop_enabled && dispatch_input_pc == COOP_GUEST_CREATE_ACTOR &&
+            dispatch_input_r3 == BLUEWAKE_COOP_SHIP_PROFILE &&
+            ship_factory_trace_reports < 32u) {
+            const u32 position = cpu.gpr[5];
+            const bool position_valid =
+                host_coop_guest_address(&cpu, position, 12u);
+            const u32 profile_list = mem_read32(&cpu, 0x803F6A68u);
+            const u32 profile_entry = profile_list +
+                BLUEWAKE_COOP_SHIP_PROFILE * sizeof(u32);
+            const bool profile_entry_valid =
+                host_shared_guest_alias_contains(profile_entry, sizeof(u32));
+            const u32 profile = profile_entry_valid
+                ? mem_read32(&cpu, profile_entry) : 0u;
+            const u32 stage_word = mem_read32(&cpu, 0x803C9D3Cu);
+            u32 trace_slot = (u32)(sizeof(ship_factory_traces) /
+                                    sizeof(ship_factory_traces[0]));
+            for (u32 i = 0u; i < sizeof(ship_factory_traces) /
+                                   sizeof(ship_factory_traces[0]); ++i) {
+                if (!ship_factory_traces[i].active) {
+                    trace_slot = i;
+                    break;
+                }
+            }
+            fprintf(stderr,
+                    "[coop-boat-factory] request profile=0x%04X "
+                    "profilePtr=0x%08X params=0x%08X pos=0x%08X "
+                    "posXYZ=%08X,%08X,%08X room=%d angle=0x%08X "
+                    "scale=0x%08X arg=0x%08X callback=0x%08X "
+                    "caller=0x%08X sp=0x%08X stage=%08X role=%s "
+                    "slot=%u retrace=%llu\n",
+                    (unsigned)dispatch_input_r3, profile,
+                    cpu.gpr[4], position,
+                    position_valid ? mem_read32(&cpu, position) : 0u,
+                    position_valid ? mem_read32(&cpu, position + 4u) : 0u,
+                    position_valid ? mem_read32(&cpu, position + 8u) : 0u,
+                    (s32)cpu.gpr[6], cpu.gpr[7], cpu.gpr[8], cpu.gpr[9],
+                    cpu.gpr[10], dispatch_input_lr, dispatch_input_sp,
+                    stage_word, g_coop_simulator_mode ? "simulator" : "player",
+                    (unsigned)host_coop_local_gameplay_slot() + 1u,
+                    (unsigned long long)g_host_retrace_count);
+            if (trace_slot < sizeof(ship_factory_traces) /
+                             sizeof(ship_factory_traces[0]) &&
+                dispatch_input_lr != 0u) {
+                ship_factory_traces[trace_slot] =
+                    (BlueWakeShipFactoryTrace){
+                        .return_pc = dispatch_input_lr,
+                        .stack = dispatch_input_sp,
+                        .caller_lr = dispatch_input_lr,
+                        .stage = stage_word,
+                        .active = true,
+                    };
+            } else if (ship_factory_return_reports < 8u) {
+                fprintf(stderr,
+                        "[coop-boat-factory] return tracking unavailable "
+                        "slot=%u caller=0x%08X\n",
+                        trace_slot, dispatch_input_lr);
+            }
+            ++ship_factory_trace_reports;
+        }
+        if (g_coop_enabled && ship_member_dispatch_trace_reports < 8u &&
+            ((dispatch_input_pc == 0x802B0D28u &&
+              dispatch_input_lr == 0xC1B1D01Cu) ||
+             (dispatch_input_pc == 0x802B0518u &&
+              dispatch_input_lr == 0x802B0D3Cu) ||
+             dispatch_input_pc == 0x802B05C0u)) {
+            const u32 object = cpu.gpr[30];
+            const u32 vtable = mem_read32(&cpu, object);
+            const u32 method = mem_read32(&cpu, vtable + 0x28u);
+            fprintf(stderr,
+                    "[coop-boat-member-dispatch] pc=0x%08X "
+                    "lr=0x%08X ctr=0x%08X sp=0x%08X "
+                    "r3-r12=%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X,%08X "
+                    "object=0x%08X vtable=0x%08X method_28=0x%08X\n",
+                    dispatch_input_pc, dispatch_input_lr, cpu.ctr,
+                    dispatch_input_sp, cpu.gpr[3], cpu.gpr[4], cpu.gpr[5],
+                    cpu.gpr[6], cpu.gpr[7], cpu.gpr[8], cpu.gpr[9],
+                    cpu.gpr[10], cpu.gpr[11], cpu.gpr[12], object, vtable,
+                    method);
+            ++ship_member_dispatch_trace_reports;
+        }
+        if (g_coop_enabled && ship_profile_method_trace_reports < 32u &&
+            (dispatch_input_pc == 0x800D3B58u ||
+             dispatch_input_pc == 0x800D394Cu ||
+             dispatch_input_pc == 0xC1B1D10Cu ||
+             dispatch_input_pc == 0xC1B1BC10u ||
+             dispatch_input_pc == 0xC1B1BAE8u ||
+             dispatch_input_pc == 0xC1B1BB08u ||
+             dispatch_input_pc == 0xC1B10C08u)) {
+            fprintf(stderr,
+                    "[coop-boat-profile-method] entry=0x%08X "
+                    "actor=0x%08X process=0x%08X lr=0x%08X "
+                    "phase={handler:0x%08X index:%d} "
+                    "grid-id=0x%08X body=0x%08X head=0x%08X\n",
+                    dispatch_input_pc, dispatch_input_r3,
+                    mem_read32(&cpu, dispatch_input_r3 + 4u),
+                    dispatch_input_lr,
+                    mem_read32(&cpu, dispatch_input_r3 + 0x290u),
+                    (s32)mem_read32(&cpu, dispatch_input_r3 + 0x294u),
+                    mem_read32(&cpu, dispatch_input_r3 + 0x410u),
+                    mem_read32(&cpu, dispatch_input_r3 + 0x298u),
+                    mem_read32(&cpu, dispatch_input_r3 + 0x29Cu));
+            ++ship_profile_method_trace_reports;
+        }
+        if (blocks % 4096u == 0u) {
+            // GZLE01 symbols place profile wrapper daShip_Create at
+            // text+0xD018 (distinct from daShip_c::create at 0xBFD8).
+            // host_rel_alias_linked_function adds offsets to linked_start
+            // (0x...00F4), so use the symbol offset unchanged.
+            const u32 linked = host_rel_alias_linked_function(
+                COOP_GUEST_SHIP_REL_MODULE, 1u, 0xD018u);
+            const u32 raw = host_rel_alias_raw_function(
+                COOP_GUEST_SHIP_REL_MODULE, 1u, 0xD018u);
+            if (linked != ship_create_trace_entry_pc ||
+                raw != ship_create_trace_entry_raw_pc) {
+                ship_create_trace_entry_pc = linked;
+                ship_create_trace_entry_raw_pc = raw;
+                fprintf(stderr,
+                    "[coop-boat-create] target module=%u section=1 "
+                    "text-relative=0x0000D018 "
+                    "linked=0x%08X raw=0x%08X\n",
+                    (unsigned)COOP_GUEST_SHIP_REL_MODULE, linked, raw);
+            }
+        }
+        if (g_coop_enabled &&
+            (dispatch_input_pc == ship_create_trace_entry_pc ||
+             dispatch_input_pc == ship_create_trace_entry_raw_pc) &&
+            host_coop_is_ship_actor(&cpu, dispatch_input_r3) &&
+            ship_create_trace_reports < 64u) {
+            u32 trace_slot = (u32)(sizeof(ship_create_traces) /
+                                   sizeof(ship_create_traces[0]));
+            for (u32 i = 0u; i < sizeof(ship_create_traces) /
+                                   sizeof(ship_create_traces[0]); ++i) {
+                if (ship_create_traces[i].actor == 0u) {
+                    trace_slot = i;
+                    break;
+                }
+            }
+            if (trace_slot < sizeof(ship_create_traces) /
+                             sizeof(ship_create_traces[0])) {
+                const u32 actor = dispatch_input_r3;
+                ship_create_traces[trace_slot] = (BlueWakeShipCreateTrace){
+                    actor, host_alias_rel_address(dispatch_input_lr),
+                    dispatch_input_sp, dispatch_input_thread};
+                fprintf(stderr,
+                    "[coop-boat-create] enter actor=0x%08X "
+                    "process=0x%08X pc=0x%08X return=0x%08X "
+                    "thread=0x%08X phase={handler:0x%08X index:%d} "
+                    "grid-id=0x%08X body=0x%08X head=0x%08X\n",
+                    actor, mem_read32(&cpu, actor + 4u), dispatch_input_pc,
+                    dispatch_input_lr,
+                    ship_create_traces[trace_slot].thread,
+                    mem_read32(&cpu, actor + 0x290u),
+                    (s32)mem_read32(&cpu, actor + 0x294u),
+                    mem_read32(&cpu, actor + 0x410u),
+                    mem_read32(&cpu, actor + 0x298u),
+                    mem_read32(&cpu, actor + 0x29Cu));
+                ++ship_create_trace_reports;
+            }
+        }
+        if (g_coop_enabled && g_coop_bk_damage_check_pc != 0u &&
+            (cpu.pc == g_coop_bk_damage_check_raw_pc ||
+             host_canonical_linked_pc(cpu.pc) ==
+                 host_canonical_linked_pc(g_coop_bk_damage_check_pc)) &&
+            g_coop_combat_trace_env_set) {
+            typedef struct BokoblinDamageTraceEntry {
+                u32 actor;
+                s8 health;
+                bool valid;
+                u64 last_state_trace_retrace;
+            } BokoblinDamageTraceEntry;
+            static BokoblinDamageTraceEntry entries[64];
+            const u32 actor = (u32)cpu.gpr[3];
+            if (actor <= UINT32_MAX - 0xE8Cu &&
+                host_coop_guest_address(&cpu, actor + 0x0Eu, 2u) &&
+                host_coop_guest_address(&cpu, actor + 0x285u, 1u) &&
+                mem_read16(&cpu, actor + 0x0Eu) ==
+                    BLUEWAKE_COOP_BOKOBLIN_PROFILE) {
+                BokoblinDamageTraceEntry* entry = NULL;
+                for (u32 i = 0u; i < 64u; ++i) {
+                    if (entries[i].valid && entries[i].actor == actor) {
+                        entry = &entries[i];
+                        break;
+                    }
+                    if (!entries[i].valid && entry == NULL)
+                        entry = &entries[i];
+                }
+                const s8 health = (s8)mem_read8(&cpu, actor + 0x285u);
+                uint8_t trace_stage[BLUEWAKE_COOP_STAGE_NAME_SIZE];
+                for (u8 i = 0u; i < BLUEWAKE_COOP_STAGE_NAME_SIZE; ++i)
+                    trace_stage[i] = mem_read8(
+                        &cpu, 0x803C9D3Cu + i);
+                const u16 trace_set_id = mem_read16(&cpu, actor + 0x1BCu);
+                const u32 trace_parameters = mem_read32(&cpu, actor + 0xB0u);
+                const u32 trace_home[3] = {
+                    mem_read32(&cpu, actor + 0x1D0u),
+                    mem_read32(&cpu, actor + 0x1D4u),
+                    mem_read32(&cpu, actor + 0x1D8u)};
+                const int8_t trace_home_room =
+                    (int8_t)mem_read8(&cpu, actor + 0x1E2u);
+                uint64_t trace_actor_id = 0u;
+                if (trace_set_id != UINT16_MAX) {
+                    trace_actor_id = bluewake_coop_actor_stable_id(
+                        trace_stage, trace_home_room,
+                        BLUEWAKE_COOP_BOKOBLIN_PROFILE,
+                        trace_parameters, trace_home, trace_set_id);
+                } else {
+                    for (u16 i = 0u;
+                         i < g_coop_runtime_identity_tracker.count; ++i) {
+                        const BlueWakeCoopRuntimeIdentityEntry* identity =
+                            &g_coop_runtime_identity_tracker.entries[i];
+                        if (identity->guest_actor == actor) {
+                            trace_actor_id = identity->actor_id;
+                            break;
+                        }
+                    }
+                }
+                if (entry != NULL &&
+                    (!entry->valid || entry->health != health)) {
+                    fprintf(stderr,
+                        "[coop-combat] bokoblin-damage-check actor=%016llX guest=0x%08X profile=0x%04X hp=%d%s lr=0x%08X retrace=%llu\n",
+                        (unsigned long long)trace_actor_id,
+                        actor,
+                        (unsigned)BLUEWAKE_COOP_BOKOBLIN_PROFILE,
+                        (int)health,
+                        entry->valid && entry->health != health
+                            ? " changed-at-entry" : "",
+                        cpu.lr,
+                        (unsigned long long)g_host_retrace_count);
+                }
+                if (entry != NULL) {
+                    entry->actor = actor;
+                    entry->health = health;
+                    entry->valid = true;
+                }
+
+                // GZLE01 d_a_bk.h places the two damage colliders at
+                // bk_class +0xCB8/+0xDE8. cCcD_ObjHitInf::mObjTg::mRPrm
+                // and mHitObj are collider +0x1C/+0x20; dCcD_GObjTg's
+                // attacker process ID is collider +0xA0. A set TG-hit bit
+                // with a hit object is the retail collision evidence that
+                // the health snapshot alone cannot provide.
+                static u32 bokoblin_hit_reports;
+                const u32 colliders[2] = {actor + 0x0CB8u,
+                                          actor + 0x0DE8u};
+                const char* collider_names[2] = {"body", "head"};
+                u32 tg_results[2] = {0u, 0u};
+                u32 hit_objects[2] = {0u, 0u};
+                u32 attacker_processes[2] = {UINT32_MAX, UINT32_MAX};
+                for (u32 i = 0u; i < 2u &&
+                     bokoblin_hit_reports < 128u; ++i) {
+                    const u32 collider = colliders[i];
+                    if (!host_coop_guest_address(
+                            &cpu, collider + 0xA4u, 4u))
+                        continue;
+                    tg_results[i] =
+                        mem_read32(&cpu, collider + 0x1Cu);
+                    hit_objects[i] =
+                        mem_read32(&cpu, collider + 0x20u);
+                    attacker_processes[i] =
+                        mem_read32(&cpu, collider + 0xA0u);
+                    if ((tg_results[i] & 1u) == 0u ||
+                        hit_objects[i] == 0u)
+                        continue;
+                    fprintf(stderr,
+                        "[coop-combat] bokoblin-tg-hit actor=%016llX "
+                        "collider=%s hp=%d tg-result=0x%08X "
+                        "attacker-process=0x%08X hit-object=0x%08X "
+                        "retrace=%llu\n",
+                        (unsigned long long)trace_actor_id,
+                        collider_names[i], (int)health, tg_results[i],
+                        attacker_processes[i], hit_objects[i],
+                        (unsigned long long)g_host_retrace_count);
+                    ++bokoblin_hit_reports;
+                }
+                if (entry != NULL &&
+                    (entry->last_state_trace_retrace == 0u ||
+                     g_host_retrace_count -
+                         entry->last_state_trace_retrace >= 120u)) {
+                    fprintf(stderr,
+                        "[coop-combat] bokoblin-hit-state actor=%016llX "
+                        "hp=%d body={tg:0x%08X apid:0x%08X obj:0x%08X} "
+                        "head={tg:0x%08X apid:0x%08X obj:0x%08X} "
+                        "retrace=%llu\n",
+                        (unsigned long long)trace_actor_id, (int)health,
+                        tg_results[0], attacker_processes[0], hit_objects[0],
+                        tg_results[1], attacker_processes[1], hit_objects[1],
+                        (unsigned long long)g_host_retrace_count);
+                    entry->last_state_trace_retrace = g_host_retrace_count;
+                }
+            }
+        }
+        if (g_coop_enabled && g_coop_kb_module_id != 0u &&
+            g_coop_kb_pl_attack_hit_check_pc != 0u &&
+            cpu.pc == g_coop_kb_pl_attack_hit_check_pc) {
+            // At this REL entry r3 is daKb*. mSph starts at +0x83C;
+            // cCcD_ObjHitInf::mObjTg::mHitObj is +0x20, and
+            // dCcD_GObjTg::mApid is +0x8DC. A nonzero hit object and an
+            // unset m403 latch match the retail handler's hit path. Resolve
+            // only through the current local/remote Link process handles.
+            const u32 pig_actor = (u32)cpu.gpr[3];
+            if (pig_actor <= UINT32_MAX - 0x8E0u &&
+                host_coop_guest_address(&cpu, pig_actor + 0x85Cu, 4u) &&
+                host_coop_guest_address(&cpu, pig_actor + 0x8DCu, 4u) &&
+                host_coop_guest_address(&cpu, pig_actor + 0x403u, 1u) &&
+                mem_read8(&cpu, pig_actor + 0x403u) == 0u &&
+                mem_read32(&cpu, pig_actor + 0x85Cu) != 0u) {
+                const u32 attacker_process_id =
+                    mem_read32(&cpu, pig_actor + 0x8DCu);
+                const u8 local_slot = g_coop_simulator_mode
+                    ? g_coop_simulator_follow_slot
+                    : bluewake_coop_client_slot();
+                u32 player_process_ids[BLUEWAKE_COOP_PLAYERS] = {0};
+                if (local_slot < BLUEWAKE_COOP_PLAYERS &&
+                    g_coop_local_player != 0u &&
+                    host_coop_guest_address(
+                        &cpu, g_coop_local_player + 4u, 4u)) {
+                    const u32 local_process_id =
+                        mem_read32(&cpu, g_coop_local_player + 4u);
+                    if (local_process_id != 0u &&
+                        local_process_id != UINT32_MAX) {
+                        memcpy(player_process_ids, g_coop_remote_actor_ids,
+                               sizeof(player_process_ids));
+                        player_process_ids[local_slot] = local_process_id;
+                        u8 attacker_slot = UINT8_MAX;
+                        if (bluewake_coop_actor_find_process_slot(
+                                player_process_ids, attacker_process_id,
+                                &attacker_slot)) {
+                            const u32 attacker_actor =
+                                attacker_slot == local_slot
+                                    ? g_coop_local_player
+                                    : g_coop_remote_actor_pointers[
+                                          attacker_slot];
+                            if (attacker_actor != 0u &&
+                                attacker_actor <= UINT32_MAX - 0x20Bu &&
+                                host_coop_guest_address(
+                                    &cpu, attacker_actor + 4u, 4u) &&
+                                host_coop_guest_address(
+                                    &cpu, attacker_actor + 0x0Eu, 2u) &&
+                                mem_read32(&cpu, attacker_actor + 4u) ==
+                                    attacker_process_id &&
+                                mem_read16(&cpu, attacker_actor + 0x0Eu) ==
+                                    COOP_GUEST_PLAYER_PROC &&
+                                host_coop_slot_in_local_room(
+                                    attacker_slot)) {
+                                const BlueWakeCoopActorSnapshot* pig =
+                                    host_coop_authoritative_actor_internal(
+                                        &cpu, pig_actor, true);
+                                if (pig != NULL && pig->active != 0u &&
+                                    pig->profile_name ==
+                                        BLUEWAKE_COOP_PIG_PROFILE &&
+                                    g_coop_wildlife_trace_enabled &&
+                                    g_coop_kb_hit_trace_reports < 64u) {
+                                    fprintf(stderr,
+                                        "[coop-pig-hit-source] attacker-slot=%u process=0x%08X pig=%016llX retrace=%llu retail-hit-handler=continues\n",
+                                        (unsigned)attacker_slot + 1u,
+                                        attacker_process_id,
+                                        (unsigned long long)pig->actor_id,
+                                        (unsigned long long)
+                                            g_host_retrace_count);
+                                    ++g_coop_kb_hit_trace_reports;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (g_coop_enabled && g_coop_kb_module_id != 0u &&
+            g_coop_kb_normal_move_target_pc != 0u &&
+            cpu.pc == g_coop_kb_normal_move_target_pc) {
+            const u32 actor = (u32)cpu.gpr[30];
+            if (actor <= UINT32_MAX - 0x468u &&
+                host_coop_guest_address(&cpu, actor + 0x45Cu, 12u)) {
+                const BlueWakeCoopActorSnapshot* target_snapshot =
+                    host_coop_authoritative_actor_internal(&cpu, actor, true);
+                if (target_snapshot != NULL &&
+                    target_snapshot->profile_name ==
+                        BLUEWAKE_COOP_PIG_PROFILE &&
+                    target_snapshot->pig_target_valid != 0u) {
+                    for (u8 axis = 0u; axis < 3u; ++axis)
+                        mem_write32(&cpu, actor + 0x45Cu + axis * 4u,
+                            target_snapshot->pig_target_position_bits[axis]);
+                    if (g_coop_wildlife_trace_enabled &&
+                        g_coop_kb_target_trace_reports < 32u) {
+                        fprintf(stderr,
+                            "[coop-pig-target] player=%u retrace=%llu "
+                            "actor=%016llX target=%08X,%08X,%08X applied-before-read=1\n",
+                            (unsigned)(g_coop_simulator_mode
+                                ? g_coop_simulator_follow_slot + 1u
+                                : bluewake_coop_client_slot() + 1u),
+                            (unsigned long long)g_host_retrace_count,
+                            (unsigned long long)target_snapshot->actor_id,
+                            target_snapshot->pig_target_position_bits[0],
+                            target_snapshot->pig_target_position_bits[1],
+                            target_snapshot->pig_target_position_bits[2]);
+                        ++g_coop_kb_target_trace_reports;
+                    }
+                }
+            }
+        }
+        if (g_coop_enabled && g_coop_kamome_pos_move_pc != 0u &&
+            cpu.pc == g_coop_kamome_pos_move_pc) {
+            const u32 actor = cpu.gpr[3];
+            if (actor <= UINT32_MAX - 0x2D0u &&
+                host_coop_guest_address(&cpu, actor + 0x2C0u, 16u)) {
+                const BlueWakeCoopActorSnapshot* target_snapshot =
+                    host_coop_authoritative_kamome(&cpu, actor);
+                if (target_snapshot != NULL &&
+                    target_snapshot->profile_name ==
+                        BLUEWAKE_COOP_KAMOME_PROFILE) {
+                    const bool target_applied =
+                        bluewake_coop_kamome_target_snapshot_apply(
+                            &cpu, actor, target_snapshot,
+                            host_coop_animation_range_check,
+                            host_coop_animation_write32);
+                    // GZLE01 d_a_kamome.h names mVelocityFwdTarget at
+                    // +0x2CC; kamome_pos_move reads it to update speedF.
+                    // Apply the same authority immediately before the native
+                    // movement routine consumes it, just like mTargetPos.
+                    mem_write32(&cpu, actor + 0x2CCu,
+                        target_snapshot->kamome_forward_target_valid != 0u
+                            ? target_snapshot->kamome_forward_target_bits : 0u);
+                    if (target_applied && g_coop_wildlife_trace_enabled &&
+                        g_coop_kamome_target_trace_reports < 32u) {
+                        fprintf(stderr,
+                            "[coop-kamome-target] player=%u retrace=%llu "
+                            "actor=%016llX target=%08X,%08X,%08X "
+                            "forward=%08X/%u applied-before-move=1\n",
+                            (unsigned)(g_coop_simulator_mode
+                                ? g_coop_simulator_follow_slot + 1u
+                                : bluewake_coop_client_slot() + 1u),
+                            (unsigned long long)g_host_retrace_count,
+                            (unsigned long long)target_snapshot->actor_id,
+                            target_snapshot->kamome_target_position_bits[0],
+                            target_snapshot->kamome_target_position_bits[1],
+                            target_snapshot->kamome_target_position_bits[2],
+                            target_snapshot->kamome_forward_target_bits,
+                            (unsigned)target_snapshot->kamome_forward_target_valid);
+                        ++g_coop_kamome_target_trace_reports;
+                    }
+                }
+            }
+        }
+        if (g_coop_wildlife_trace_enabled &&
+            g_coop_kamome_draw_pc != 0u &&
+            cpu.pc == g_coop_kamome_draw_pc) {
+            const u32 actor = cpu.gpr[3];
+            if (actor <= UINT32_MAX - 0x68Cu &&
+                host_coop_guest_address(&cpu, actor, 0x68Cu) &&
+                mem_read16(&cpu, actor + 0x0Eu) ==
+                    BLUEWAKE_COOP_KAMOME_PROFILE) {
+                const u32 process_id = mem_read32(&cpu, actor + 4u);
+                bool already_reported = false;
+                for (u32 i = 0u; i < g_coop_kamome_draw_process_count; ++i)
+                    already_reported |=
+                        g_coop_kamome_draw_processes[i] == process_id;
+                if (!already_reported && g_coop_kamome_draw_process_count <
+                        sizeof(g_coop_kamome_draw_processes) /
+                            sizeof(g_coop_kamome_draw_processes[0])) {
+                    uint64_t actor_id = 0u;
+                    for (u16 i = 0u;
+                         i < g_coop_runtime_identity_tracker.count; ++i) {
+                        const BlueWakeCoopRuntimeIdentityEntry* identity =
+                            &g_coop_runtime_identity_tracker.entries[i];
+                        if (identity->guest_actor == actor) {
+                            actor_id = identity->actor_id;
+                            break;
+                        }
+                    }
+                    g_coop_kamome_draw_processes[
+                        g_coop_kamome_draw_process_count++] = process_id;
+                    fprintf(stderr,
+                        "[coop-kamome-draw] retrace=%llu actor=%08X "
+                        "process=%08X id=%016llX room=%d switch=%u "
+                        "no-draw=%d morf=%08X position=%08X,%08X,%08X\n",
+                        (unsigned long long)g_host_retrace_count, actor,
+                        process_id, (unsigned long long)actor_id,
+                        (int)(int8_t)mem_read8(&cpu, actor + 0x20Au),
+                        (unsigned)mem_read8(&cpu, actor + 0x2AAu),
+                        (int)(int8_t)mem_read8(&cpu, actor + 0x2BCu),
+                        mem_read32(&cpu, actor + 0x298u),
+                        mem_read32(&cpu, actor + 0x1F8u),
+                        mem_read32(&cpu, actor + 0x1FCu),
+                        mem_read32(&cpu, actor + 0x200u));
+                }
+            }
+        }
+        if (g_coop_enabled && g_coop_kb_anm_init_pc != 0u &&
+            cpu.pc == g_coop_kb_anm_init_pc) {
+            const u32 actor = cpu.gpr[3];
+            const bool pig_actor = actor <= UINT32_MAX - 0x50Eu &&
+                host_coop_guest_address(&cpu, actor + 0x0Eu, 2u) &&
+                mem_read16(&cpu, actor + 0x0Eu) ==
+                    BLUEWAKE_COOP_PIG_PROFILE;
+            const bool pig_action = pig_actor &&
+                host_coop_guest_address(&cpu, actor + 0x41Eu, 2u) &&
+                (mem_read16(&cpu, actor + 0x41Eu) == 1u ||
+                 mem_read16(&cpu, actor + 0x41Eu) == 2u ||
+                 mem_read16(&cpu, actor + 0x41Eu) == 3u ||
+                 mem_read16(&cpu, actor + 0x41Eu) == 4u);
+            BlueWakeCoopPigAnimationCacheEntry animation;
+            if (pig_action && host_coop_pig_animation_from_call(
+                    &cpu, actor, &animation))
+                host_coop_pig_animation_cache_store(&animation);
+            if (g_coop_pig_anim_trace_enabled &&
+                g_coop_kb_animation_trace_reports < 64u) {
+                fprintf(stderr,
+                        "[coop-pig-anm] actor=0x%08X action=%u clip=%d "
+                        "loop=%d morph=%.3f speed=%.3f aux=%d\n",
+                        actor, pig_action ? 1u : 0u, (s32)cpu.gpr[4],
+                        (s32)cpu.gpr[5], cpu.fpr[1], cpu.fpr[2],
+                        (s32)cpu.gpr[6]);
+                ++g_coop_kb_animation_trace_reports;
+            }
+        }
+        // KAMOME's createHeap constructs mDoExt_McaMorf directly with WAIT1,
+        // while later state changes pass through REL anm_init. Both paths
+        // reach this shared DOL setter, so classify by the Kamome archive's
+        // local resource table rather than by caller or guest pointer value.
+        const u32 set_anm_pc = host_canonical_linked_pc(cpu.pc);
+        const bool kamome_set_anm_pc =
+            set_anm_pc == COOP_GUEST_MCA_MORF_SET_ANM ||
+            set_anm_pc == COOP_GUEST_MCA_MORF_SET_ANM + 4u;
+        if (g_coop_enabled && kamome_set_anm_pc && cpu.gpr[3] != 0u) {
+            // Stalfos body/head REL wrappers converge on the same DOL
+            // mDoExt_McaMorf::setAnm routine. Capture at that shared boundary
+            // so snapshots reflect the actual selected component even when
+            // a wrapper's anm_init hook is skipped or changes implementation.
+            u32 matched_actor = 0u;
+            u8 matched_component = BLUEWAKE_COOP_STALFOS_ANIMATION_MORF_NONE;
+            bool ambiguous = false;
+            for (u16 i = 0u; i < g_coop_actor_parent_map.count; ++i) {
+                const BlueWakeCoopActorParentEntry* entry =
+                    &g_coop_actor_parent_map.entries[i];
+                const u32 actor = entry->guest_actor;
+                if (actor == 0u || actor > UINT32_MAX - 0x2C4u ||
+                    !host_coop_guest_address(&cpu, actor + 4u, 0x2C0u) ||
+                    mem_read32(&cpu, actor + 4u) != entry->process_id ||
+                    mem_read16(&cpu, actor + 0x0Eu) !=
+                        BLUEWAKE_COOP_STALFOS_PROFILE)
+                    continue;
+                const u8 component =
+                    bluewake_coop_stalfos_animation_morf_component(
+                        BLUEWAKE_COOP_STALFOS_PROFILE, cpu.gpr[3],
+                        mem_read32(&cpu, actor + 0x2BCu),
+                        mem_read32(&cpu, actor + 0x2C0u));
+                if (component == BLUEWAKE_COOP_STALFOS_ANIMATION_MORF_NONE)
+                    continue;
+                if (component ==
+                        BLUEWAKE_COOP_STALFOS_ANIMATION_MORF_AMBIGUOUS ||
+                    matched_actor != 0u) {
+                    ambiguous = true;
+                    break;
+                }
+                matched_actor = actor;
+                matched_component = component;
+            }
+            if (ambiguous) {
+                matched_actor = 0u;
+            } else if (matched_actor != 0u) {
+                u8 clip = 0u, loop_mode = 0u, morph_frames = 0u;
+                s8 speed_q4_4 = 0;
+                const bool head = matched_component ==
+                    BLUEWAKE_COOP_STALFOS_ANIMATION_MORF_HEAD;
+                if (host_coop_guest_address(
+                        &cpu, matched_actor + (head ? 0x2C0u : 0x2BCu), 4u) &&
+                    host_coop_stalfos_animation_from_call(
+                        &cpu, matched_actor, &clip, &loop_mode,
+                        &speed_q4_4, &morph_frames)) {
+                    host_coop_stalfos_animation_cache_store(
+                        matched_actor, head, clip, loop_mode, speed_q4_4,
+                        morph_frames);
+                } else {
+                    host_coop_stalfos_animation_cache_forget_component(
+                        matched_actor, head);
+                }
+            }
+        }
+        u16 kamome_resource_index = 0u;
+        const bool is_kamome_resource =
+            (g_coop_enabled || g_coop_kamome_anim_trace_enabled) &&
+            kamome_set_anm_pc &&
+            host_coop_kamome_resource_index(
+                &cpu, cpu.gpr[4], &kamome_resource_index);
+        if (g_coop_kamome_anim_trace_enabled && kamome_set_anm_pc &&
+            g_coop_kamome_set_anm_reports < 128u) {
+            const u32 caller = host_canonical_linked_pc(cpu.lr);
+            fprintf(stderr,
+                "[coop-kamome-setAnm-probe] pc=0x%08X caller=0x%08X "
+                "morf=0x%08X resource=0x%08X kamome-resource=%u index=%u\n",
+                cpu.pc, caller, cpu.gpr[3], cpu.gpr[4],
+                is_kamome_resource ? 1u : 0u,
+                is_kamome_resource ? (unsigned)kamome_resource_index
+                                   : UINT32_MAX);
+            ++g_coop_kamome_set_anm_reports;
+        }
+        if (g_coop_enabled && g_coop_kamome_text_start != 0u &&
+            is_kamome_resource) {
+            BlueWakeCoopKamomeAnimationCacheEntry animation;
+            const bool captured =
+                host_coop_kamome_animation_from_set_anm(
+                    &cpu, &animation);
+            if (g_coop_kamome_anim_trace_enabled &&
+                g_coop_kamome_set_anm_capture_reports < 96u) {
+                fprintf(stderr,
+                    "[coop-kamome-setAnm-capture] resource-index=%u "
+                    "morf=0x%08X captured=%u clip=%u loop=%u morph=%u "
+                    "speed-q4.4=%d sound=%u\n",
+                    (unsigned)kamome_resource_index, cpu.gpr[3],
+                    captured ? 1u : 0u,
+                    captured ? (unsigned)animation.clip : 0u,
+                    captured ? (unsigned)animation.loop_mode : 0u,
+                    captured ? (unsigned)animation.morph_frames : 0u,
+                    captured ? (int)animation.speed_q4_4 : 0,
+                    captured ? (unsigned)animation.sound_animation : 0u);
+                ++g_coop_kamome_set_anm_capture_reports;
+            }
+            if (captured)
+                host_coop_kamome_animation_cache_store(&animation);
+            else
+                host_coop_kamome_animation_cache_forget(cpu.gpr[3]);
+        }
+        // The host CPU hook may observe an instrumented function entry after
+        // the first guest instruction has retired. At +4 the anm_init ABI
+        // arguments are still live, so accept either entry boundary.
+        if (g_coop_kamome_anm_init_pc != 0u &&
+            (cpu.pc == g_coop_kamome_anm_init_pc ||
+             cpu.pc == g_coop_kamome_anm_init_pc + 4u)) {
+            const u32 actor = cpu.gpr[3];
+            BlueWakeCoopKamomeAnimationCacheEntry animation;
+            const u32 morf = actor <= UINT32_MAX - 0x29Cu &&
+                    host_coop_guest_address(&cpu, actor + 0x298u, 4u)
+                ? mem_read32(&cpu, actor + 0x298u) : 0u;
+            if (g_coop_enabled &&
+                host_coop_guest_address(&cpu, actor + 0x2A8u, 2u) &&
+                host_coop_kamome_animation_from_call(
+                    &cpu, actor, &animation))
+                host_coop_kamome_animation_cache_store(&animation);
+            else
+                // Do not keep publishing an earlier clip if this actor's new
+                // animation request is invalid or the guest actor address was
+                // recycled. A missing animation extension is safer than
+                // applying stale bird metadata to this live snapshot.
+                host_coop_kamome_animation_cache_forget(morf);
+            if (g_coop_kamome_anim_trace_enabled &&
+                g_coop_kamome_anm_probe_reports < 256u) {
+                fprintf(stderr,
+                        "[coop-kamome-anm-probe] pc=0x%08X actor=0x%08X requested=%d "
+                        "loop=%d morph=%.3f speed=%.3f sound=%d\n",
+                        cpu.pc, actor, (s32)cpu.gpr[4], (s32)cpu.gpr[5],
+                        cpu.fpr[1], cpu.fpr[2], (s32)cpu.gpr[6]);
+                ++g_coop_kamome_anm_probe_reports;
+            }
+        }
+        if (g_coop_kn_anm_init_pc != 0u &&
+            cpu.pc == g_coop_kn_anm_init_pc) {
+            const u32 actor = cpu.gpr[3];
+            BlueWakeCoopCrabAnimationCacheEntry animation;
+            if (g_coop_enabled &&
+                host_coop_guest_address(&cpu, actor + 0x2B8u, 4u) &&
+                host_coop_crab_animation_from_call(
+                    &cpu, actor, &animation)) {
+                host_coop_crab_animation_cache_store(&animation);
+            } else {
+                host_coop_crab_animation_cache_forget(actor);
+            }
+        }
+        if (g_coop_moblin_anm_init_pc != 0u &&
+            cpu.pc == g_coop_moblin_anm_init_pc) {
+            const u32 actor = cpu.gpr[3];
+            BlueWakeCoopMoblinAnimationCacheEntry animation;
+            if (g_coop_enabled &&
+                host_coop_guest_address(&cpu, actor + 0x2C4u, 4u) &&
+                host_coop_moblin_animation_from_call(
+                    &cpu, actor, &animation))
+                host_coop_moblin_animation_cache_store(&animation);
+            if (g_coop_moblin_anim_trace_enabled &&
+                g_coop_moblin_anm_probe_reports < 256u) {
+                fprintf(stderr,
+                        "[coop-moblin-anm-probe] actor=0x%08X requested=%d "
+                        "loop=%d morph=%.3f speed=%.3f sound=%d\n",
+                        actor, (s32)cpu.gpr[4], (s32)cpu.gpr[5],
+                        cpu.fpr[1], cpu.fpr[2], (s32)cpu.gpr[6]);
+                ++g_coop_moblin_anm_probe_reports;
+            }
+        }
+        // The dispatcher can expose a REL function entry either before its
+        // first instruction or immediately after that instruction retires.
+        // The anm_init arguments remain live at +4 (as for KAMOME below), so
+        // accept both boundaries instead of silently missing every Darknut
+        // clip request on the latter path.
+        const bool darknut_body_anm_entry =
+            g_coop_darknut_anm_init_pc != 0u &&
+            (cpu.pc == g_coop_darknut_anm_init_pc ||
+             cpu.pc == g_coop_darknut_anm_init_pc + 4u);
+        const bool darknut_shield_anm_entry =
+            g_coop_darknut_tate_anm_init_pc != 0u &&
+            (cpu.pc == g_coop_darknut_tate_anm_init_pc ||
+             cpu.pc == g_coop_darknut_tate_anm_init_pc + 4u);
+        const bool darknut_armor_anm_entry =
+            g_coop_darknut_yoroi_anm_init_pc != 0u &&
+            (cpu.pc == g_coop_darknut_yoroi_anm_init_pc ||
+             cpu.pc == g_coop_darknut_yoroi_anm_init_pc + 4u);
+        if (g_coop_combat_trace_enabled) {
+            const u32 starts[3] = {
+                g_coop_darknut_anm_init_pc,
+                g_coop_darknut_tate_anm_init_pc,
+                g_coop_darknut_yoroi_anm_init_pc,
+            };
+            const u32 ends[3] = {
+                g_coop_darknut_tate_anm_init_pc,
+                g_coop_darknut_yoroi_anm_init_pc,
+                g_coop_darknut_yoroi_anm_init_pc != 0u
+                    ? g_coop_darknut_yoroi_anm_init_pc + 0xC4u : 0u,
+            };
+            for (u32 component = 0u; component < 3u; ++component) {
+                if (starts[component] == 0u ||
+                    ends[component] <= starts[component] ||
+                    dispatch_input_pc < starts[component] ||
+                    dispatch_input_pc >= ends[component] ||
+                    g_coop_darknut_init_pc_probe_reports[component] >= 16u)
+                    continue;
+                const u32 actor = dispatch_input_r3;
+                const bool actor_valid =
+                    host_coop_guest_address(&cpu, actor, 0x10u);
+                fprintf(stderr,
+                    "[coop-darknut-init-pc] component=%u input=%08X "
+                    "offset=%04X output=%08X r3=%08X profile=%04X "
+                    "input-r4=%08X output-r5=%08X\n",
+                    (unsigned)component, dispatch_input_pc,
+                    dispatch_input_pc - starts[component], cpu.pc, actor,
+                    actor_valid ? mem_read16(&cpu, actor + 0x0Eu) : 0u,
+                    dispatch_input_r4, cpu.gpr[5]);
+                ++g_coop_darknut_init_pc_probe_reports[component];
+            }
+        }
+        if (darknut_body_anm_entry || darknut_shield_anm_entry ||
+            darknut_armor_anm_entry) {
+            const u32 actor = cpu.gpr[3];
+            const u8 component = darknut_body_anm_entry
+                ? COOP_DARKNUT_ANIMATION_BODY
+                : darknut_shield_anm_entry
+                    ? COOP_DARKNUT_ANIMATION_SHIELD
+                    : COOP_DARKNUT_ANIMATION_ARMOR;
+            const u32 morf_pointer = component == COOP_DARKNUT_ANIMATION_BODY
+                ? 0x2C4u
+                : component == COOP_DARKNUT_ANIMATION_SHIELD
+                    ? 0x2C8u : 0x2CCu;
+            BlueWakeCoopDarknutAnimationCacheEntry animation;
+            const bool captured = g_coop_enabled &&
+                host_coop_guest_address(&cpu, actor + morf_pointer, 4u) &&
+                mem_read32(&cpu, actor + morf_pointer) != 0u &&
+                host_coop_darknut_animation_from_call(
+                    &cpu, actor, &animation);
+            if (captured)
+                host_coop_darknut_animation_cache_store(
+                    &animation, component);
+            if (g_coop_combat_trace_enabled) {
+                static u32 darknut_init_probe_reports;
+                if (darknut_init_probe_reports < 64u) {
+                    fprintf(stderr,
+                        "[coop-darknut-anm-call] actor=0x%08X "
+                        "component=%u captured=%u morf=0x%08X "
+                        "clip=%d loop=%d morph=%.2f speed=%.2f sound=%d\n",
+                        actor, (unsigned)component, captured ? 1u : 0u,
+                        host_coop_guest_address(
+                            &cpu, actor + morf_pointer, 4u)
+                            ? mem_read32(&cpu, actor + morf_pointer) : 0u,
+                        (s32)cpu.gpr[4], (s32)cpu.gpr[5], cpu.fpr[1],
+                        cpu.fpr[2], (s32)cpu.gpr[6]);
+                    ++darknut_init_probe_reports;
+                }
+            }
+        }
+        if (g_coop_armos_anm_init_pc != 0u &&
+            cpu.pc == g_coop_armos_anm_init_pc) {
+            const u32 actor = cpu.gpr[3];
+            BlueWakeCoopArmosAnimationCacheEntry animation;
+            if (g_coop_enabled &&
+                host_coop_guest_address(&cpu, actor + 0x2B8u, 4u) &&
+                host_coop_armos_animation_from_call(
+                    &cpu, actor, &animation))
+                host_coop_armos_animation_cache_store(&animation);
+            if (g_coop_armos_anim_trace_enabled &&
+                g_coop_armos_anm_probe_reports < 256u) {
+                fprintf(stderr,
+                        "[coop-armos-anm-probe] actor=0x%08X requested=%d "
+                        "loop=%d morph=%.3f speed=%.3f sound=%d\n",
+                        actor, (s32)cpu.gpr[4], (s32)cpu.gpr[5],
+                        cpu.fpr[1], cpu.fpr[2], (s32)cpu.gpr[6]);
+                ++g_coop_armos_anm_probe_reports;
+            }
+        }
+        if (g_coop_wizzrobe_anm_init_pc != 0u &&
+            cpu.pc == g_coop_wizzrobe_anm_init_pc) {
+            const u32 actor = cpu.gpr[3];
+            BlueWakeCoopWizzrobeAnimationCacheEntry animation;
+            if (g_coop_enabled &&
+                host_coop_guest_address(&cpu, actor + 0x2B4u, 4u) &&
+                host_coop_wizzrobe_animation_from_call(
+                    &cpu, actor, &animation))
+                host_coop_wizzrobe_animation_cache_store(&animation);
+            if (g_coop_wizzrobe_anim_trace_enabled &&
+                g_coop_wizzrobe_anm_probe_reports < 256u) {
+                fprintf(stderr,
+                        "[coop-wizzrobe-anm-probe] actor=0x%08X requested=%d "
+                        "loop=%d morph=%.3f speed=%.3f sound=%d\n",
+                        actor, (s32)cpu.gpr[4], (s32)cpu.gpr[5],
+                        cpu.fpr[1], cpu.fpr[2], (s32)cpu.gpr[6]);
+                ++g_coop_wizzrobe_anm_probe_reports;
+            }
+        }
+        if ((g_coop_st_body_anm_init_pc != 0u &&
+             cpu.pc == g_coop_st_body_anm_init_pc) ||
+            (g_coop_st_head_anm_init_pc != 0u &&
+             cpu.pc == g_coop_st_head_anm_init_pc)) {
+            const u32 actor = cpu.gpr[3];
+            const bool head = cpu.pc == g_coop_st_head_anm_init_pc;
+            u8 clip = 0u, loop_mode = 0u, morph_frames = 0u;
+            s8 speed_q4_4 = 0;
+            if (g_coop_enabled &&
+                host_coop_guest_address(
+                    &cpu, actor + (head ? 0x2C0u : 0x2BCu), 4u) &&
+                host_coop_stalfos_animation_from_call(
+                    &cpu, actor, &clip, &loop_mode, &speed_q4_4,
+                    &morph_frames)) {
+                host_coop_stalfos_animation_cache_store(
+                    actor, head, clip, loop_mode, speed_q4_4, morph_frames);
+            } else if (g_coop_enabled) {
+                host_coop_stalfos_animation_cache_forget_component(
+                    actor, head);
+            }
+        }
         host_alias_rel_lifecycle_table(&cpu);
         // Keep the fixed module-60 BSS image outside the owning solid heap's
         // monotonic head allocation without changing the root heap topology.
@@ -14804,6 +18871,34 @@ int main(int argc, char** argv) {
             bg_postmethod_trace_reports < 16u &&
             dispatch_input_pc == 0x80040794u &&
             dispatch_input_r3 == 0x80ACC1DCu;
+        const bool trace_ship_phase =
+            g_coop_enabled && ship_create_phase_reports < 128u &&
+            (dispatch_input_pc == 0x80040648u ||
+             dispatch_input_pc == 0x8004069Cu ||
+             dispatch_input_pc == 0x80040704u ||
+             dispatch_input_pc == 0x8004073Cu ||
+             dispatch_input_pc == 0x80040794u ||
+             dispatch_input_pc == 0x800407ECu) &&
+            dispatch_input_r3 >= 0x80000000u &&
+            mem_read16(&cpu, dispatch_input_r3 + 0x50u) ==
+                BLUEWAKE_COOP_SHIP_PROFILE;
+        const u32 ship_phase_request = trace_ship_phase ? dispatch_input_r3 : 0u;
+        const u32 ship_phase_process = trace_ship_phase
+            ? mem_read32(&cpu, ship_phase_request + 0x40u) : 0u;
+        const u32 ship_phase_actor = ship_phase_process != 0u
+            ? mem_read32(&cpu, ship_phase_process + 4u) : 0u;
+        if (trace_ship_phase) {
+            fprintf(stderr,
+                    "[coop-boat-create] phase-before pc=0x%08X "
+                    "request=0x%08X process=0x%08X "
+                    "proc-name=%04X layer=%08X actor=%08X "
+                    "lr=%08X blocks=%llu\n",
+                    dispatch_input_pc, ship_phase_request, ship_phase_process,
+                    mem_read16(&cpu, ship_phase_request + 0x50u),
+                    mem_read32(&cpu, ship_phase_request + 0x44u),
+                    ship_phase_actor, dispatch_input_lr,
+                    (unsigned long long)blocks);
+        }
         u32 bg_phase_process = 0u;
         u32 bg_phase_request_layer = 0u;
         u32 bg_phase_process_layer = 0u;
@@ -14910,7 +19005,54 @@ int main(int argc, char** argv) {
                     dispatched, (unsigned long long)blocks);
             bg_phase_trace_reports++;
         }
+        if (trace_ship_phase) {
+            fprintf(stderr,
+                    "[coop-boat-create] phase-after pc=0x%08X "
+                    "request=0x%08X process=0x%08X "
+                    "output_pc=%08X result=%08X request_state=%08X "
+                    "actor=%08X actor-profile=%04X actor-init=%02X "
+                    "actor-methods=%08X retrace=%llu\n",
+                    dispatch_input_pc, ship_phase_request,
+                    mem_read32(&cpu, ship_phase_request + 0x40u),
+                    cpu.pc,
+                    cpu.gpr[3], mem_read32(&cpu, ship_phase_request + 0x00u),
+                    ship_phase_actor,
+                    ship_phase_actor != 0u
+                        ? mem_read16(&cpu, ship_phase_actor + 0x08u) : 0u,
+                    ship_phase_actor != 0u
+                        ? mem_read8(&cpu, ship_phase_actor + 0x0Cu) : 0u,
+                    ship_phase_actor != 0u
+                        ? mem_read32(&cpu, ship_phase_actor + 0xA8u) : 0u,
+                    (unsigned long long)g_host_retrace_count);
+            ++ship_create_phase_reports;
+        }
         host_alias_rel_pc(&cpu);
+        for (u32 i = 0u; i < sizeof(ship_create_traces) /
+                               sizeof(ship_create_traces[0]); ++i) {
+            BlueWakeShipCreateTrace* trace = &ship_create_traces[i];
+            if (dispatched <= 0 || trace->actor == 0u ||
+                cpu.pc != trace->return_pc ||
+                cpu.gpr[1] != trace->stack ||
+                mem_read32(&cpu, 0x800000E4u) != trace->thread)
+                continue;
+            const u32 actor = trace->actor;
+            fprintf(stderr,
+                "[coop-boat-create] return actor=0x%08X "
+                "process=0x%08X result=%u pc=0x%08X "
+                "thread=0x%08X phase={handler:0x%08X index:%d} "
+                "grid-id=0x%08X body=0x%08X head=0x%08X "
+                "stts=0x%08X cyl0-stts=0x%08X\n",
+                actor, mem_read32(&cpu, actor + 4u), cpu.gpr[3], cpu.pc,
+                trace->thread, mem_read32(&cpu, actor + 0x290u),
+                (s32)mem_read32(&cpu, actor + 0x294u),
+                mem_read32(&cpu, actor + 0x410u),
+                mem_read32(&cpu, actor + 0x298u),
+                mem_read32(&cpu, actor + 0x29Cu),
+                actor + 0x1344u,
+                mem_read32(&cpu, actor + 0x1380u +
+                           COOP_GUEST_SHIP_CYLINDER_STTS));
+            *trace = (BlueWakeShipCreateTrace){0};
+        }
         if (g_runqueue_trace &&
             late_worker_message_trace_reports < 48u &&
             blocks >= 31000000ull && dispatch_input_pc == 0x802B45ACu) {
@@ -16305,6 +20447,8 @@ int main(int argc, char** argv) {
             terminal_dispatch_trace_reports++;
         }
         if (!dispatched) {
+            if (host_coop_recover_remote_upper_ready_null_call(&cpu))
+                continue;
             if (g_rel_indirect_trace &&
                 g_rel_indirect_trace_reports < 32u &&
                 cpu.pc == 0x80000000u) {

@@ -5,6 +5,10 @@
 
 #include <stdbool.h>
 
+typedef u32 (*BlueWakeCoopDrawPostFn)(CPUState* cpu);
+typedef u32 (*BlueWakeCoopCalcBypassFn)(CPUState* cpu, u32 hook_id);
+typedef u32 (*BlueWakeCoopLifecycleFn)(CPUState* cpu, u32 hook_id);
+
 // Game options (mods/betterww/options.txt, docs/MODS.md): Better Wind Waker's
 // settings as switches. The option sites in the composite read the switches;
 // this sets them, runs the native code at the hook sites, writes the options'

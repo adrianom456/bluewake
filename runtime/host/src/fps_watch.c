@@ -30,6 +30,12 @@ bool aurora_get_frame_interpolation(void);
 int aurora_get_frame_interp_steps(void);
 // main.c: Aurora's created-pipeline count, so this file needs no Aurora headers.
 unsigned bluewake_host_pipelines_created(void);
+static BlueWakeFpsCoopOffloadMaskProvider g_coop_offload_mask_provider;
+
+void bluewake_fps_watch_set_coop_offload_mask_provider(
+    BlueWakeFpsCoopOffloadMaskProvider provider) {
+    g_coop_offload_mask_provider = provider;
+}
 
 static double target_fps(bool smooth, int steps) {
     if (!smooth)

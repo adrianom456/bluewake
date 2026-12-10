@@ -1440,6 +1440,9 @@ int main(void) {
         exe = self.app_build / "BlueWake.exe"
         if not exe.exists():
             die("BlueWake.exe was not produced")
+        server = self.app_build / "BlueWakeServer.exe"
+        if not server.exists():
+            die("BlueWakeServer.exe was not produced")
         return exe
 
     # --- 10 package ----------------------------------------------------------
@@ -1457,6 +1460,7 @@ int main(void) {
         (app / "game").mkdir(parents=True, exist_ok=True)
         (app / "dsp").mkdir(exist_ok=True)
         copied = []
+        debug_only_dlls = {"libpng16d.dll", "zlibd1.dll"}
         for f in sorted(self.app_build.iterdir()):
             if f.suffix.lower() in (".exe", ".dll") and f.name != "bluewake_disc_extract.exe" or \
                     f.name == "initial_pipeline_cache.db":
@@ -1496,6 +1500,13 @@ int main(void) {
         # The stage select's English names; the app finds them beside itself (win_settings.cpp).
         shutil.rmtree(app / "stage_select", ignore_errors=True)
         shutil.copytree(ROOT / "config/stage_select", app / "stage_select")
+        # Player launchers are added to some local co-op packages after the
+        # base game build. Keep their join-time validator in every generated
+        # package so PLAYER_JOIN.bat cannot silently invoke a missing script.
+        coop_launcher_support = ROOT / "scripts/windows/coop"
+        token_validator = coop_launcher_support / "VALIDATE_COOP_TOKEN.ps1"
+        if token_validator.is_file():
+            shutil.copy2(token_validator, app / token_validator.name)
         self.place(self.iso, app / "game/GZLE01.iso")
         dirty = bool(self.git("status", "--porcelain"))
         provenance = {

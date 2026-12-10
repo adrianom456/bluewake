@@ -171,6 +171,12 @@ static bool g_test_queue;
 // views can be tried on a save that does not have it yet.
 static int g_test_item = -1;
 static unsigned long long g_test_item_retrace = 900;
+// BLUEWAKE_MOUSE_TEST_ITEM_PERSIST=1: keep the test item installed while
+// authoritative shared-save snapshots are being replayed. This is test-only;
+// it lets a controlled input probe exercise retail item handling without
+// pretending the live co-op inventory path has already converged.
+static bool g_test_item_persistent;
+static bool g_test_item_reported;
 
 // The right stick as the camera (on unless BLUEWAKE_STICK_CAMERA=0). The game's own
 // C-stick camera (dCamera_c's manual camera) eases its turn in and out and
@@ -1340,6 +1346,47 @@ static void sail_on_z_frame(CPUState* cpu) {
 // play state's copy of mSelectItem[X] (the item number the player reads) is
 // at 0x803CA7DB (play at +0x12A0, mSelectItem at play +0x4933).
 static void grant_test_item(CPUState* cpu) {
+    // The Power Bracelet is not an ordinary inventory-slot item. Mirror the
+    // retail award's persistent collectible bit and selected equipment byte so
+    // local co-op tests can verify that a live award reaches the other clients.
+    if (g_test_item == 0x28) {
+        const u8 equipped = mem_read8(cpu, 0x803C4C18u);
+        const u8 collect = mem_read8(cpu, 0x803C4CBEu);
+        if (equipped != 0x28u)
+            mem_write8(cpu, 0x803C4C18u, 0x28u);
+        if ((collect & 0x01u) == 0u)
+            mem_write8(cpu, 0x803C4CBEu, (u8)(collect | 0x01u));
+        if (!g_test_item_reported) {
+            fprintf(stderr,
+                    "[mouse] test: granted Power Bracelet 0x28 (disposable fixture)%s\n",
+                    g_test_item_persistent ? " (persistent)" : "");
+            g_test_item_reported = true;
+        }
+        if (!g_test_item_persistent)
+            g_test_item = -1;
+        return;
+    }
+    // The Hero's Sword is not a normal inventory-slot item. Its equipped
+    // value is dSv_player_get_item_c::mSword (guest address 0x803C4C16), and
+    // mCollect[0].bit0 is the transient sword-ownership bit (0x803C4CBC).
+    // Both offsets are also used by coop_save_progress.c and its tests.
+    if (g_test_item == 0x38) {
+        const u8 current_sword = mem_read8(cpu, 0x803C4C16u);
+        const u8 collect = mem_read8(cpu, 0x803C4CBCu);
+        if (current_sword != 0x38u)
+            mem_write8(cpu, 0x803C4C16u, 0x38u);
+        if ((collect & 0x01u) == 0u)
+            mem_write8(cpu, 0x803C4CBCu, (u8)(collect | 0x01u));
+        if (!g_test_item_reported) {
+            fprintf(stderr,
+                    "[mouse] test: equipped Hero's Sword 0x38 (disposable fixture)%s\n",
+                    g_test_item_persistent ? " (persistent)" : "");
+            g_test_item_reported = true;
+        }
+        if (!g_test_item_persistent)
+            g_test_item = -1;
+        return;
+    }
     static const struct {
         u8 item, slot;
     } kSlots[] = {{0x20, 0}, {0x22, 1}, {0x25, 3},  {0x2D, 5},  {0x34, 6},  {0x23, 8},
@@ -1347,6 +1394,12 @@ static void grant_test_item(CPUState* cpu) {
     for (unsigned i = 0; i < sizeof kSlots / sizeof kSlots[0]; ++i) {
         if (kSlots[i].item != g_test_item)
             continue;
+        const bool changed =
+            mem_read8(cpu, 0x803C4C44u + kSlots[i].slot) != kSlots[i].item ||
+            mem_read8(cpu, 0x803C4C11u) != kSlots[i].slot ||
+            mem_read8(cpu, 0x803CA7DBu) != kSlots[i].item;
+        if (!changed)
+            break;
         mem_write8(cpu, 0x803C4C44u + kSlots[i].slot, kSlots[i].item);
         mem_write8(cpu, 0x803C4C11u, kSlots[i].slot);
         mem_write8(cpu, 0x803CA7DBu, kSlots[i].item);

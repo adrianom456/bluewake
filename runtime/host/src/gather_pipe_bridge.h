@@ -14,6 +14,12 @@ typedef enum BluewakeGatherMode {
     BLUEWAKE_GATHER_BATCH
 } BluewakeGatherMode;
 
+/* Batch writes by default on every platform; only an exact "0" opts out. */
+static inline const char* bluewake_gather_pipe_batch_option(
+    const char* option) {
+    return option != NULL && strcmp(option, "0") == 0 ? "0" : "1";
+}
+
 /* Disable the old writers first: their setters drain through the previous
  * callback before replacing it. Missing exports keep older modules usable.
  * Diagnostic MMIO observers must see the ordinary per-store handler. */

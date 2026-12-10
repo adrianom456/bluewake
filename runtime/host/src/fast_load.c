@@ -104,6 +104,11 @@ void bluewake_fast_load_attach(CPUState* cpu) {
     bluewake_fast_load_reload();
     const char* trace = getenv("BLUEWAKE_LOAD_TRACE");
     g_trace = trace != NULL && trace[0] == '1';
+    if (g_trace) {
+        const char* raw_warp = getenv("BLUEWAKE_TEST_WARP");
+        fprintf(stderr, "[load] test-warp-env=%s\n",
+                raw_warp != NULL ? raw_warp : "<unset>");
+    }
     g_warp_count = g_warp_next = 0;
     for (const char* at = getenv("BLUEWAKE_TEST_WARP"); at != NULL && *at != '\0' && g_warp_count < 32u;) {
         TestWarp* w = &g_warps[g_warp_count];
@@ -135,6 +140,45 @@ static void warp(CPUState* cpu, const TestWarp* w) {
     mem_write8(cpu, kNextStage + 0xCu, 1u); // enable
     fprintf(stderr, "[load] test warp retrace=%llu to %s room %d point %d layer %d\n", g_retrace, w->stage,
             w->room, w->point, w->layer);
+}
+
+bool bluewake_fast_load_request_scene(CPUState* cpu,
+                                     const unsigned char stage_name[8],
+                                     signed char room) {
+    if (cpu == NULL || stage_name == NULL)
+        return false;
+    char target[9] = {0};
+    memcpy(target, stage_name, 8u);
+    if (target[0] == '\0')
+        return false;
+
+    const u32 overlap = mem_read32(cpu, kOverlap);
+    // Wind Waker keeps the last overlap request allocated after its handler
+    // reaches the terminal phase. Only phase 1 means a scene transition is
+    // currently running; rejecting every non-null pointer strands a dedicated
+    // simulator after its first scene load.
+    const bool transition_active = guest_pointer(overlap) &&
+        mem_read16(cpu, overlap + 0x04u) == 1u;
+    if (transition_active || mem_read8(cpu, kNextStage + 0xCu) != 0u)
+        return false;
+
+    TestWarp request = {0};
+    request.retrace = g_retrace;
+    memcpy(request.stage, target, sizeof(request.stage));
+    request.room = room;
+    request.point = 0;
+    request.layer = -1;
+    for (u32 i = 0u; i < 8u; ++i)
+        mem_write8(cpu, kNextStage + i, (u8)request.stage[i]);
+    mem_write16(cpu, kNextStage + 0x8u, (u16)request.point);
+    mem_write8(cpu, kNextStage + 0xAu, (u8)request.room);
+    mem_write8(cpu, kNextStage + 0xBu, (u8)request.layer);
+    mem_write8(cpu, kNextStage + 0xDu, 0u);
+    mem_write8(cpu, kNextStage + 0xCu, 1u);
+    fprintf(stderr,
+            "[coop-simulator] scene follow requested at retrace=%llu to %.8s room %d\n",
+            g_retrace, request.stage, request.room);
+    return true;
 }
 
 // Shortens a plain fade the game has just started (the fader at its 26 frames).
