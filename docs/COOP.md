@@ -25,6 +25,11 @@ set BLUEWAKE_COOP_ADDRESS=127.0.0.1
 BlueWake.exe
 ```
 
+A built package carries both as double-clickable scripts: `HOST_COOP.bat` starts
+the server, and `JOIN_COOP.bat` joins one — on this PC by default, or
+`JOIN_COOP.bat 192.168.1.20` for another. Two players on one PC run
+`JOIN_COOP.bat` twice.
+
 That is the whole join. There is no token to copy and no player number to pick:
 the first four players to arrive get a slot, each keeps it across a
 disconnect and rejoin, and a fifth player is turned away with "the server is

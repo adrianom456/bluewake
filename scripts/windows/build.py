@@ -1503,6 +1503,12 @@ int main(void) {
         token_validator = coop_launcher_support / "VALIDATE_COOP_TOKEN.ps1"
         if token_validator.is_file():
             shutil.copy2(token_validator, app / token_validator.name)
+        # Hosting and joining need no token and no player number (docs/COOP.md),
+        # so one launcher each is enough for any number of players.
+        for launcher in ("HOST_COOP.bat", "JOIN_COOP.bat"):
+            source = coop_launcher_support / launcher
+            if source.is_file():
+                shutil.copy2(source, app / launcher)
         self.place(self.iso, app / "game/GZLE01.iso")
         dirty = bool(self.git("status", "--porcelain"))
         provenance = {
