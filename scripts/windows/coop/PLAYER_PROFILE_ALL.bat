@@ -1,23 +1,23 @@
 @echo off
-rem BlueWake coop profile-all launcher (2026-12-02). Drop this file into
-rem the extracted BlueWake/ co-op package folder next to PLAYER1.bat.
-rem Pass the player slot as the first argument: PLAYER_PROFILE_ALL.bat 1
-rem Enables every opt-in client profiler so one run yields the three
-rem per-second lines needed to localise two-client FPS cost.
+rem BlueWake co-op profiling launcher. Joins a session exactly as
+rem JOIN_COOP.bat does, with every opt-in client profiler turned on, so one run
+rem yields the three per-second lines needed to localise two-client FPS cost.
+rem
+rem   PLAYER_PROFILE_ALL.bat                 profiles against a server on this PC
+rem   PLAYER_PROFILE_ALL.bat 192.168.1.20    ... against that PC
+rem   PLAYER_PROFILE_ALL.bat 192.168.1.20 27800   ... on that port
+rem
+rem Run it for one player and plain JOIN_COOP.bat for the other to compare the
+rem two, or for both to see where each one's frame time goes. Joining takes no
+rem player number, so there is no slot argument.
 setlocal
-if "%~1"=="" (
-    echo Usage: PLAYER_PROFILE_ALL.bat ^<slot 1..4^>
-    exit /b 2
+if not exist "%~dp0JOIN_COOP.bat" (
+    echo JOIN_COOP.bat not found next to this script. Drop this launcher into
+    echo the extracted BlueWake folder that contains JOIN_COOP.bat.
+    pause
+    exit /b 3
 )
 set BLUEWAKE_COOP_PROFILE_TICK=1
 set BLUEWAKE_COOP_PROFILE_EXCHANGE=1
 set BLUEWAKE_COOP_PROFILE_ACTOR_INDEX=1
-rem The shipped co-op package names its per-slot launchers PLAYER1.bat,
-rem PLAYER2.bat, ... Call the one matching the slot argument.
-if not exist "%~dp0PLAYER%~1.bat" (
-    echo PLAYER%~1.bat not found next to this script. Drop this launcher
-    echo into the extracted BlueWake/ folder that contains PLAYER1.bat.
-    exit /b 3
-)
-call "%~dp0PLAYER%~1.bat"
-endlocal
+call "%~dp0JOIN_COOP.bat" %1 %2

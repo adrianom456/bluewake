@@ -1510,7 +1510,7 @@ int main(void) {
             shutil.copy2(token_validator, app / token_validator.name)
         # Hosting and joining need no token and no player number (docs/COOP.md),
         # so one launcher each is enough for any number of players.
-        for launcher in ("HOST_COOP.bat", "JOIN_COOP.bat"):
+        for launcher in ("HOST_COOP.bat", "JOIN_COOP.bat", "PLAYER_PROFILE_ALL.bat"):
             source = coop_launcher_support / launcher
             if source.is_file():
                 shutil.copy2(source, app / launcher)

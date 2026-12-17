@@ -98,6 +98,21 @@ A run of `decision` values that never reaches the grant says which check is
 turning it down, which is the thing worth reporting — the item number the hook
 saw, the phase it was in, and whether a reservation came back at all.
 
+## When one player runs rougher than another
+
+Run `PLAYER_PROFILE_ALL.bat` in place of `JOIN_COOP.bat` for the player that
+feels worse. It joins the same way with three opt-in profilers turned on
+(`BLUEWAKE_COOP_PROFILE_TICK`, `_EXCHANGE` and `_ACTOR_INDEX`), each printing a
+line a second: where the co-op tick's time goes, how long the frame exchange
+with the server waits, and what the actor index costs. Running it for one player
+and plain `JOIN_COOP.bat` for the other is what separates a cost both players
+pay from one only a single client pays.
+
+One stall is already known and is not subtle: opening a chest waits on the
+server to confirm the claim before the reward is granted, and that wait blocks
+the frame for up to 1500 ms. Expect a hitch at chests until the chest flow is
+moved onto the pickup state machine the other rewards already use.
+
 ## What is tested, and on what
 
 The co-op protocol, the server's admission and world state, and the pickup
