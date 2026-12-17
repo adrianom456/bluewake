@@ -344,11 +344,14 @@ void bluewake_fps_watch_retrace(void) {
                 "[fps-dip] retrace=%llu shown=%.1f game=%llu speed=%.0f%% interpolated=%llu/%llu "
                 "draws/frame=%llu rejected=%.1f%% unmatched=%.1f%% busy=%.0f%% waits: gx=%.0fms present=%.0fms "
                 "gpu=%.0fms workers: gx=%.0f%% interp=%.0f%% render=%.0f%% "
-                "stage=%s room=%d event=%u pos=%.0f,%.0f,%.0f target=%.0f pipelines=%u cause=%s reason=%s\n",
+                "remote-Link-offload=0x%X stage=%s room=%d event=%u pos=%.0f,%.0f,%.0f target=%.0f pipelines=%u cause=%s reason=%s\n",
                 g_retrace, shown, game, speed * 100.0, interpolated, frames, frames ? draws / frames : 0ull,
                 draws ? 100.0 * (double)rejected / (double)draws : 0.0,
                 draws ? 100.0 * (double)unmatched / (double)draws : 0.0, busy, gx_ms, present_ms, gpu_ms,
-                gx_worker, interp_helper, render_worker, stage, room, mem_read8(cpu, kEventMode), x, y, z,
+                gx_worker, interp_helper, render_worker,
+                g_coop_offload_mask_provider != NULL
+                    ? g_coop_offload_mask_provider() : 0u,
+                stage, room, mem_read8(cpu, kEventMode), x, y, z,
                 target_fps(smooth, steps), pipelines, cause, reason);
     }
     if (wall - g_summary_us >= 600000000ull) {

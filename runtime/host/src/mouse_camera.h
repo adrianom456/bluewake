@@ -97,4 +97,5 @@ void bluewake_mouse_camera_block(bool blocked);
 // the menu (B, or A on a button) doesn't reach the game.
 void bluewake_pad_hold_until_released(void);
 
+void bluewake_mouse_camera_reapply_test_item(CPUState* cpu);
 #endif

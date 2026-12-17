@@ -1440,9 +1440,6 @@ int main(void) {
         exe = self.app_build / "BlueWake.exe"
         if not exe.exists():
             die("BlueWake.exe was not produced")
-        server = self.app_build / "BlueWakeServer.exe"
-        if not server.exists():
-            die("BlueWakeServer.exe was not produced")
         return exe
 
     # --- 10 package ----------------------------------------------------------
@@ -1460,7 +1457,6 @@ int main(void) {
         (app / "game").mkdir(parents=True, exist_ok=True)
         (app / "dsp").mkdir(exist_ok=True)
         copied = []
-        debug_only_dlls = {"libpng16d.dll", "zlibd1.dll"}
         for f in sorted(self.app_build.iterdir()):
             if f.suffix.lower() in (".exe", ".dll") and f.name != "bluewake_disc_extract.exe" or \
                     f.name == "initial_pipeline_cache.db":

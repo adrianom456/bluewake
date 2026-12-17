@@ -179,10 +179,15 @@ void bluewake_sprint_retrace(void) {
         g_pad_sprint = false;
         return;
     }
-    if (!g_have_base)
-        read_base(cpu);
-    if (!g_have_base)
-        return;
+    if (!g_have_base) {
+        // The parameters as the disc has them (once the game is loaded).
+        const float speed = read_f32(cpu, kMaxSpeed), rate = read_f32(cpu, kRunAnimRate);
+        if (!(speed > 1.0f && speed < 100.0f && rate > 0.1f && rate < 20.0f))
+            return;
+        g_base_speed = speed;
+        g_base_rate = rate;
+        g_have_base = true;
+    }
     const bool pad = pad_sprint();
     const bool sprint = shift_held() || pad;
     if (sprint != g_sprinting) {

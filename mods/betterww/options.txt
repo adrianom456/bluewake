@@ -34,7 +34,7 @@ option faster_ballad       13 on  Faster Ballad of Gales
 option invert_camera_x     14 off Invert camera left and right
 option reveal_sea_chart    15 off Reveal the full sea chart (new games)
 option sea_compass         16 off Correct the sea compass (east and west)
-option coop_render        17 off Remote Link rendering (co-op)
+option coop_render        19 off Remote Link rendering (co-op)
 
 # Co-op draw-phase extension points: preserve native draws for registered
 # remote actors; after local Link's draw returns, submit fallback pose clones

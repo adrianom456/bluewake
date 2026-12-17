@@ -1715,8 +1715,6 @@ static void sky_layer_material(CPUState* cpu, u32 data, bool hd) {
                 s0 = tev + o;
         if (s0 == 0u)
             continue;
-        sky_layer_dl(cpu, material, hd);
-        sky_layer_wrap(cpu, material, m, hd);
         const u32 s1 = s0 + 8u, s3 = s0 + 24u;
         // Stage 1 colour: a, b | c, d. GameCube: CPREV, ZERO | TEXC, TEXC (screen); HD: ZERO, ZERO | ZERO, TEXC.
         const u8 ab = mem_read8(cpu, s1 + 2u), cd = mem_read8(cpu, s1 + 3u);
@@ -2645,7 +2643,6 @@ static void room_shapes(CPUState* cpu, bool hd, unsigned long long retrace) {
 static void sky(CPUState* cpu) {
     if (g_sky_count == 0u)
         return;
-    static u32 s_pale, s_virt;  // the tables the host keeps
     const u32 pale_now = mem_read32(cpu, kPaletInfo);
     if (s_pale != 0u && (pale_now != s_pale || g_sky_data == NULL || !sky_kept(cpu, s_pale))) {
         s_pale = s_virt = 0u;

@@ -33,32 +33,10 @@ set(GXRUNTIME_DIR ${BLUEWAKE_RECOMPCORE}/GXRuntime)
 set(BLUEWAKE_HOST_SRC ${BLUEWAKE_REPO_ROOT}/runtime/host/src)
 set(BLUEWAKE_COMPAT_DIR ${CMAKE_CURRENT_SOURCE_DIR}/compat)
 
-# Ninja does not inherit the Windows SDK's INCLUDE environment from a Visual
-# Studio developer shell. Give rc.exe the latest installed SDK headers.
-set(_bluewake_windows_kits "C:/Program Files (x86)/Windows Kits/10/Include")
-if(NOT IS_DIRECTORY "${_bluewake_windows_kits}")
-    set(_bluewake_windows_kits "C:/Program Files/Windows Kits/10/Include")
-endif()
-file(GLOB _bluewake_sdk_versions LIST_DIRECTORIES true
-    "${_bluewake_windows_kits}/*")
-list(SORT _bluewake_sdk_versions COMPARE NATURAL ORDER DESCENDING)
-foreach(_bluewake_sdk_version IN LISTS _bluewake_sdk_versions)
-    if(EXISTS "${_bluewake_sdk_version}/um/winver.h")
-        set(BLUEWAKE_RC_SDK_INCLUDE "${_bluewake_sdk_version}")
-        break()
-    endif()
-endforeach()
-
 option(BLUEWAKE_WINDOWS_CONSOLE "Build a console-subsystem executable (logs on the terminal)" OFF)
 option(BLUEWAKE_WINDOWS_DEVELOPER_TRACING "Compile BLUEWAKE_TRACE_* probes into the host" OFF)
 option(BLUEWAKE_WINDOWS_EXTRACTOR_ONLY "Build only the disc extractor, without the desktop renderer" OFF)
 option(BLUEWAKE_WINDOWS_REGRESSION_TESTS "Build source-only Windows host regressions" OFF)
-
-if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
-    set(BLUEWAKE_TEST_UNDEBUG -UNDEBUG)
-else()
-    set(BLUEWAKE_TEST_UNDEBUG /UNDEBUG)
-endif()
 
 # Source paths compiled into the app (assert and log messages) are written
 # relative to the checkout, so a build does not carry the builder's home folder.
@@ -89,22 +67,6 @@ if(BLUEWAKE_WINDOWS_EXTRACTOR_ONLY)
 endif()
 
 add_subdirectory(${GXRUNTIME_DIR} gxruntime_build EXCLUDE_FROM_ALL)
-
-# zlib-ng's gzip compatibility sources use POSIX open/read/write/close names.
-# Its gzguts.h aliases those to the Windows CRT only when WINAPI_FAMILY is
-# defined, which this desktop Clang build does not provide by default. Apply
-# the aliases to zlib-ng alone; defining WINAPI_FAMILY globally can change the
-# Windows SDK API surface for unrelated BlueWake sources.
-if(TARGET zlib-ng)
-    target_compile_definitions(zlib-ng PRIVATE
-        open=_open read=_read write=_write close=_close)
-endif()
-foreach(_bluewake_aurora_target IN ITEMS gxruntime_aurora aurora_core)
-    if(TARGET ${_bluewake_aurora_target})
-        target_compile_definitions(${_bluewake_aurora_target} PRIVATE
-            strdup=_strdup)
-    endif()
-endforeach()
 
 # GXRuntime's own C runtime (the disc reader uses fseeko and off_t) needs the
 # same few declarations, and remembers its getenv answers (the Windows C
