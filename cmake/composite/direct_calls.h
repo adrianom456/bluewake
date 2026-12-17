@@ -109,7 +109,7 @@ static inline __attribute__((always_inline)) bool bw_skip_known_hook(u32 simple,
 /* Both checks stay out of line and with the hot code, as the single check was:
  * inlined at every call site the chunks grow about 11% and run slower (#503,
  * Steam Deck), and the trained profile does not know these names. */
-static __attribute__((noinline, hot, unused)) bool bw_direct_call_ready_full(const CPUState* cpu, u32 address) {
+static inline __attribute__((always_inline)) bool bw_direct_call_ready_exact(const CPUState* cpu, u32 address) {
     if (!bw_direct_enabled || cpu == NULL || bw_host_can_skip == NULL ||
         bw_direct_depth >= BW_DIRECT_DEPTH_MAX)
         return false;
@@ -120,8 +120,9 @@ static __attribute__((noinline, hot, unused)) bool bw_direct_call_ready_full(con
     /* The host's answer read inline when only the address matters (direct_skip.h),
      * instead of a call into the host for every direct call. */
     const volatile BwHostSkipFast* fast = bw_host_skip_fast;
-    if (fast != NULL && fast->simple) {
-        const bool allowed = address != fast->single[0] && address != fast->single[1] &&
+    const u32 simple = fast != NULL ? fast->simple : 0u;
+    if (simple != 0u) {
+        bool allowed = address != fast->single[0] && address != fast->single[1] &&
                              address - fast->range_first[0] > fast->range_span[0] &&
                              address - fast->range_first[1] > fast->range_span[1];
         if (allowed && bw_skip_known_hook(simple, address))
@@ -147,11 +148,13 @@ static __attribute__((noinline, hot, unused)) bool bw_direct_call_ready_full(con
  * NULL. Anything else (the answer off, verify) is the full check. */
 static __attribute__((noinline, hot, unused)) bool bw_direct_call_ready_plain(const CPUState* cpu, u32 address) {
     const volatile BwHostSkipFast* fast = bw_host_skip_fast;
-    if (__builtin_expect(fast != NULL, 1) && fast->simple && !bw_host_skip_verify) {
+    const u32 simple = __builtin_expect(fast != NULL, 1) ? fast->simple : 0u;
+    if (simple != 0u && !bw_host_skip_verify) {
         if (bw_direct_depth >= BW_DIRECT_DEPTH_MAX || cpu->exception != 0u ||
             (cpu->cycle_budget > 0 && cpu->downcount <= -cpu->cycle_budget) || !bw_host_quiet(cpu))
             return false;
-        return address != fast->single[0] && address != fast->single[1];
+        return address != fast->single[0] && address != fast->single[1] &&
+               !bw_skip_known_hook(simple, address);
     }
     return bw_direct_call_ready_full(cpu, address);
 }
@@ -182,9 +185,12 @@ static inline __attribute__((always_inline)) bool bw_direct_call_ready_main(cons
 }
 
 /* At a call the translator wrote, the address is a constant: the range tests
- * are settled here, at build time. */
+ * are settled here, at build time, and so is whether the target is in the main
+ * executable's code. */
 static inline __attribute__((always_inline)) bool bw_direct_call_ready(const CPUState* cpu, u32 address) {
-    if (__builtin_constant_p(address) && bw_skip_range_outside(address))
+    if (__builtin_constant_p(address) && bw_skip_range_outside(address)) {
+        if (bw_skip_main_code(address))
+            return bw_direct_call_ready_main(cpu, address);
         return bw_direct_call_ready_plain(cpu, address);
     }
     return bw_direct_call_ready_full(cpu, address);

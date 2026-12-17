@@ -320,7 +320,7 @@ void apply_live() {
     aurora_set_efficient_effects(env_on("DOL_AURORA_EFFICIENT_EFFECTS", false));
     refresh_smooth_rate();
     aurora_set_frame_interpolation(env_on("DOL_AURORA_FRAME_INTERP", false));
-    aurora_set_fps_overlay(env_on("DOL_AURORA_SHOW_FPS", false));
+    apply_perf_overlay();
     apply_fps_position();
     aurora_set_pause_on_focus_lost(env_on("BLUEWAKE_PAUSE_UNFOCUSED", false));
     aurora_set_background_input(env_on("BLUEWAKE_BACKGROUND_INPUT", false));
@@ -975,7 +975,12 @@ void pace_held_redraw() {
 
 // The game waits while the shaders compile, and while the menu is open if
 // the player has it pause.
-bool hold(void*) { return (g_open && g_menu_pauses) || shader_wait_holds(); }
+bool hold(void*) {
+    const bool held = (g_open && g_menu_pauses) || shader_wait_holds();
+    if (held)
+        pace_held_redraw();
+    return held;
+}
 
 constexpr ImGuiWindowFlags kNotice = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs |
                                      ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings |
@@ -1537,10 +1542,15 @@ void toggle_hd_look() {
 // F9 walks the three modes: off, the counter, the full panel, and off again. The
 // switch is Aurora's counter; the panel draws the rate itself.
 void toggle_fps() {
-    const bool on = !env_on("DOL_AURORA_SHOW_FPS", false);
-    set_env("DOL_AURORA_SHOW_FPS", on ? "1" : "0");
-    aurora_set_fps_overlay(on);
-    bluewake_status_post(on ? "Frame rate on" : "Frame rate off");
+    const bool on = env_on("DOL_AURORA_SHOW_FPS", false);
+    const char* next = !on ? "fps" : perf_mode() != BW_PERF_FULL ? "full" : "off";
+    set_env("BLUEWAKE_PERF_OVERLAY", std::string(next));
+    set_env("DOL_AURORA_SHOW_FPS", std::strcmp(next, "off") == 0 ? "0" : "1");
+    apply_perf_overlay();
+    bluewake_status_post(std::strcmp(next, "off") == 0      ? "Frame rate off"
+                         : std::strcmp(next, "fps") == 0    ? "Frame rate on"
+                                                            : "Performance panel on");
+    std::fprintf(stderr, "[settings] frame rate %s (F9)\n", next);
 }
 
 void toggle_smooth_motion() {
