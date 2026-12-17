@@ -7235,6 +7235,47 @@ static int test_drop_in_admission_without_token_or_slot(unsigned port) {
         }
     }
 
+    // Players come and go: when one leaves, their slot is the one the next
+    // drop-in join is given, and it is the leaver's own slot that frees up.
+    closesocket(peers[1]);
+    peers[1] = INVALID_SOCKET;
+    {
+        bool rejoined = false;
+        for (unsigned attempt = 0u; attempt < 600u && !rejoined; ++attempt) {
+            SOCKET rejoin = connect_player_with_identity(
+                port, BLUEWAKE_COOP_ANY_SLOT, no_token, 0x42, 0x24, 0x02u);
+            if (rejoin == INVALID_SOCKET) {
+                Sleep(10u);
+                continue;
+            }
+            uint8_t packet[BLUEWAKE_COOP_READY_PACKET_SIZE];
+            size_t size = 0u;
+            BlueWakeCoopReady ready;
+            if (recv_packet(rejoin, packet, sizeof(packet), &size) &&
+                bluewake_coop_decode_ready(packet, size, &ready)) {
+                if (ready.slot != 1u) {
+                    fprintf(stderr,
+                            "A rejoining player was given slot %u, expected "
+                            "the slot that was freed (1).\n",
+                            (unsigned)ready.slot);
+                    closesocket(rejoin);
+                    goto cleanup;
+                }
+                peers[1] = rejoin;
+                rejoined = true;
+                break;
+            }
+            // Still full: the server has not noticed the drop yet.
+            closesocket(rejoin);
+            Sleep(10u);
+        }
+        if (!rejoined) {
+            fputs("A player who left did not free their slot for a rejoin.\n",
+                  stderr);
+            goto cleanup;
+        }
+    }
+
     passed = 1;
 
 cleanup:
