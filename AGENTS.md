@@ -20,6 +20,7 @@ disagrees with this one, this one wins.
 - `docs/MIGRATION_STATUS.md`: how Wind Waker Recomp became BlueWake, and what is left of that move.
 - `docs/architecture/README.md` (start with `Overview.md`) and `docs/architecture/Build.md`: the top-down architecture and the
   complete shared and platform-specific build process.
+- `docs/COOP.md`: how two to four players share one world, and every co-op setting.
 - `docs/BUILD_YOUR_OWN.md`, `docs/BUILDER.md`, `docs/DEVICE_BUILD.md`, `docs/WINDOWS.md`, `docs/LINUX.md`,
   `docs/ANDROID.md`, `docs/TVOS_BUILD.md`, `docs/MODS.md`, `docs/WWHD_TEXTURES.md`, `docs/WWHD_LOOK.md`,
   `docs/STAGE_SELECT.md`: how things work. `docs/BENCHMARK_TOUR.md` (the speed benchmark), `docs/PROFILING.md` (measuring on the

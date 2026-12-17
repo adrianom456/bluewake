@@ -10,7 +10,14 @@
 // Callback readiness, interrupt delivery, cycle budget, and exceptions remain
 // separate predicates.
 bool bluewake_edge_address_requires_host(u32 address, u32 module1_raw_base);
+// Fast path for the chassis, which has already checked the generated edge
+// table on the canonical address. The dynamic module-1 alias is still checked
+// by this function. Other callers should use bluewake_edge_address_requires_host.
+bool bluewake_edge_address_requires_host_prefiltered(
+    u32 address, u32 module1_raw_base);
 bool bluewake_edge_observation_requires_host(u32 canonical_address);
+bool bluewake_edge_observation_requires_host_prefiltered(
+    u32 canonical_address);
 
 // How many times the guest has entered the pause menu's own execute
 // (d_menu_window.cpp's dMs_Execute) and the collect screen create beneath it.

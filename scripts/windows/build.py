@@ -1435,7 +1435,12 @@ int main(void) {
 
     # --- 9 app ---------------------------------------------------------------
     def build_app(self):
-        self.run("app-build", ["cmake", "--build", self.app_build, "--target", "BlueWake", "-j", self.args.jobs],
+        # BlueWakeServer is what co-op players host a session on, and package()
+        # copies every .exe it finds, so building it here is what puts it in the
+        # folder. It is small and needs no game code, so every package gets one.
+        self.run("app-build",
+                 ["cmake", "--build", self.app_build, "--target", "BlueWake", "BlueWakeServer",
+                  "-j", self.args.jobs],
                  ninja=True)
         exe = self.app_build / "BlueWake.exe"
         if not exe.exists():
@@ -1496,6 +1501,19 @@ int main(void) {
         # The stage select's English names; the app finds them beside itself (win_settings.cpp).
         shutil.rmtree(app / "stage_select", ignore_errors=True)
         shutil.copytree(ROOT / "config/stage_select", app / "stage_select")
+        # Player launchers are added to some local co-op packages after the
+        # base game build. Keep their join-time validator in every generated
+        # package so PLAYER_JOIN.bat cannot silently invoke a missing script.
+        coop_launcher_support = ROOT / "scripts/windows/coop"
+        token_validator = coop_launcher_support / "VALIDATE_COOP_TOKEN.ps1"
+        if token_validator.is_file():
+            shutil.copy2(token_validator, app / token_validator.name)
+        # Hosting and joining need no token and no player number (docs/COOP.md),
+        # so one launcher each is enough for any number of players.
+        for launcher in ("HOST_COOP.bat", "JOIN_COOP.bat", "PLAYER_PROFILE_ALL.bat"):
+            source = coop_launcher_support / launcher
+            if source.is_file():
+                shutil.copy2(source, app / launcher)
         self.place(self.iso, app / "game/GZLE01.iso")
         dirty = bool(self.git("status", "--porcelain"))
         provenance = {
