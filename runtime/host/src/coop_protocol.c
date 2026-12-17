@@ -3191,7 +3191,8 @@ size_t bluewake_coop_encode_hello(uint8_t* out, size_t capacity,
                                   const BlueWakeCoopHello* hello) {
     if (hello == NULL ||
         (hello->slot >= BLUEWAKE_COOP_PLAYERS &&
-         hello->slot != BLUEWAKE_COOP_SIMULATOR_SLOT) ||
+         hello->slot != BLUEWAKE_COOP_SIMULATOR_SLOT &&
+         hello->slot != BLUEWAKE_COOP_ANY_SLOT) ||
         (hello->slot == BLUEWAKE_COOP_SIMULATOR_SLOT
              ? hello->simulator_shard >= BLUEWAKE_COOP_SIMULATOR_SHARDS
              : hello->simulator_shard != 0u) ||
@@ -3213,7 +3214,8 @@ bool bluewake_coop_decode_hello(const uint8_t* packet, size_t size,
         !check_header(packet, size, BLUEWAKE_COOP_HELLO_PACKET_SIZE,
                       kTypeHello, kHelloPayloadSize) ||
         (packet[kHeaderSize] >= BLUEWAKE_COOP_PLAYERS &&
-         packet[kHeaderSize] != BLUEWAKE_COOP_SIMULATOR_SLOT) ||
+         packet[kHeaderSize] != BLUEWAKE_COOP_SIMULATOR_SLOT &&
+         packet[kHeaderSize] != BLUEWAKE_COOP_ANY_SLOT) ||
         (packet[kHeaderSize] == BLUEWAKE_COOP_SIMULATOR_SLOT
              ? packet[kHeaderSize + 1] >= BLUEWAKE_COOP_SIMULATOR_SHARDS
              : packet[kHeaderSize + 1] != 0u))
@@ -3642,7 +3644,7 @@ bool bluewake_coop_decode_kamome_target_sidecar(
 size_t bluewake_coop_encode_reject(uint8_t* out, size_t capacity,
                                    BlueWakeCoopRejectReason reason) {
     if (reason < BLUEWAKE_COOP_REJECT_INVALID_HANDSHAKE ||
-        reason > BLUEWAKE_COOP_REJECT_PLAYER_IDENTITY_MISMATCH ||
+        reason > BLUEWAKE_COOP_REJECT_SERVER_FULL ||
         !write_header(out, capacity, BLUEWAKE_COOP_REJECT_PACKET_SIZE,
                       kTypeReject, 1))
         return 0;
@@ -3656,8 +3658,7 @@ bool bluewake_coop_decode_reject(const uint8_t* packet, size_t size,
         !check_header(packet, size, BLUEWAKE_COOP_REJECT_PACKET_SIZE,
                       kTypeReject, 1) ||
         packet[kHeaderSize] < BLUEWAKE_COOP_REJECT_INVALID_HANDSHAKE ||
-        packet[kHeaderSize] >
-            BLUEWAKE_COOP_REJECT_PLAYER_IDENTITY_MISMATCH)
+        packet[kHeaderSize] > BLUEWAKE_COOP_REJECT_SERVER_FULL)
         return false;
     *reason_out = (BlueWakeCoopRejectReason)packet[kHeaderSize];
     return true;
@@ -3677,6 +3678,8 @@ const char* bluewake_coop_reject_reason_string(BlueWakeCoopRejectReason reason) 
         return "starting memory-card file does not match the session";
     case BLUEWAKE_COOP_REJECT_PLAYER_IDENTITY_MISMATCH:
         return "player slot has pending rewards from a different PC identity";
+    case BLUEWAKE_COOP_REJECT_SERVER_FULL:
+        return "the server is full: all four players are already connected";
     default:
         return "server rejected the join";
     }

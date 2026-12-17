@@ -33,8 +33,8 @@ EXPECTED_COUNT = 8
 
 # The known good-or-banked line hotspots. Documented so a reviewer
 # seeing a drift knows which sites were previously accounted for.
-DOCUMENTED_LINES = (11787, 11838, 11857, 11876, 11895,
-                    11930, 11963, 12501)
+DOCUMENTED_LINES = (11795, 11846, 11865, 11884, 11903,
+                    11938, 11971, 12509)
 
 
 def _ack_write_lines() -> list[int]:

@@ -2241,6 +2241,26 @@ int main(void) {
     assert(!bluewake_coop_decode_hello(hello_packet, sizeof(hello_packet),
                                        &decoded));
 
+    // A drop-in join asks for any free slot. It is a player, so it carries no
+    // simulator shard, and the sentinel has to survive the round trip for the
+    // server to tell it apart from a player who picked a number.
+    hello.slot = BLUEWAKE_COOP_ANY_SLOT;
+    hello.simulator_shard = 0u;
+    assert(bluewake_coop_encode_hello(hello_packet, sizeof(hello_packet),
+                                      &hello) == sizeof(hello_packet));
+    assert(bluewake_coop_decode_hello(hello_packet, sizeof(hello_packet),
+                                      &decoded));
+    assert(decoded.slot == BLUEWAKE_COOP_ANY_SLOT);
+    assert(decoded.simulator_shard == 0u);
+    // Still not a shard carrier, and still not a real slot number.
+    hello.simulator_shard = 1u;
+    assert(bluewake_coop_encode_hello(hello_packet, sizeof(hello_packet),
+                                      &hello) == 0u);
+    hello.simulator_shard = 0u;
+    hello.slot = (uint8_t)(BLUEWAKE_COOP_ANY_SLOT - 1u);
+    assert(bluewake_coop_encode_hello(hello_packet, sizeof(hello_packet),
+                                      &hello) == 0u);
+
     BlueWakeCoopReady ready = {3, BLUEWAKE_COOP_PLAYERS, UINT64_C(0x0102030405060708)}, ready_back = {0};
     memcpy(ready.campaign_id, "BW-CAMPAIGN-TEST", 16u);
     uint8_t ready_packet[BLUEWAKE_COOP_READY_PACKET_SIZE];
@@ -4572,7 +4592,7 @@ int main(void) {
     uint8_t reject_packet[BLUEWAKE_COOP_REJECT_PACKET_SIZE];
     BlueWakeCoopRejectReason reject_reason = BLUEWAKE_COOP_REJECT_INVALID_HANDSHAKE;
     for (BlueWakeCoopRejectReason reason = BLUEWAKE_COOP_REJECT_INVALID_HANDSHAKE;
-         reason <= BLUEWAKE_COOP_REJECT_PLAYER_IDENTITY_MISMATCH;
+         reason <= BLUEWAKE_COOP_REJECT_SERVER_FULL;
          reason = (BlueWakeCoopRejectReason)(reason + 1)) {
         assert(bluewake_coop_encode_reject(reject_packet, sizeof(reject_packet),
                                            reason) == sizeof(reject_packet));
@@ -4586,8 +4606,11 @@ int main(void) {
                   "same co-op test ZIP") != NULL);
     assert(bluewake_coop_encode_reject(reject_packet, sizeof(reject_packet),
         (BlueWakeCoopRejectReason)0) == 0);
+    assert(strstr(bluewake_coop_reject_reason_string(
+                      BLUEWAKE_COOP_REJECT_SERVER_FULL),
+                  "full") != NULL);
     assert(bluewake_coop_encode_reject(reject_packet, sizeof(reject_packet),
-        (BlueWakeCoopRejectReason)7) == 0);
+        (BlueWakeCoopRejectReason)8) == 0);
     reject_packet[8] = 0xFF;
     assert(!bluewake_coop_decode_reject(reject_packet, sizeof(reject_packet),
                                         &reject_reason));

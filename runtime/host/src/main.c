@@ -111,6 +111,9 @@
 #include <unistd.h>
 #if defined(__APPLE__)
 #include <mach-o/dyld.h>
+// TARGET_OS_OSX below; without this it is undefined and quietly reads as 0,
+// which drops the Mac-only path from a Mac build.
+#include <TargetConditionals.h>
 #endif
 #if defined(_WIN32)
 #include <SDL3/SDL_video.h>
@@ -7333,19 +7336,31 @@ static bool host_coop_start(const char* host_path, const char* module_path) {
     unsigned port = 0, player_number = 0, simulator_shard = 0;
     BlueWakeCoopHello hello;
     memset(&hello, 0, sizeof(hello));
-    const bool port_valid = host_coop_parse_number(
-        getenv("BLUEWAKE_COOP_PORT"), 1, 65535, &port);
-    const bool slot_valid = simulator_role || host_coop_parse_number(
-        getenv("BLUEWAKE_COOP_SLOT"), 1, BLUEWAKE_COOP_PLAYERS,
-        &player_number);
+    // Port, player number and token are all optional: with only an address a
+    // player joins the server's default port and takes whichever slot is free,
+    // the way the player asked for. Each can still be set to pin it.
+    const char* port_text = getenv("BLUEWAKE_COOP_PORT");
+    const bool port_given = port_text != NULL && port_text[0] != '\0';
+    const bool port_valid = port_given
+        ? host_coop_parse_number(port_text, 1, 65535, &port)
+        : (port = BLUEWAKE_COOP_DEFAULT_PORT, true);
+    const char* slot_text = getenv("BLUEWAKE_COOP_SLOT");
+    const bool slot_given = slot_text != NULL && slot_text[0] != '\0';
+    const bool slot_valid = simulator_role || !slot_given ||
+        host_coop_parse_number(slot_text, 1, BLUEWAKE_COOP_PLAYERS,
+                               &player_number);
     const char* simulator_shard_text =
         getenv("BLUEWAKE_COOP_SIMULATOR_SHARD");
     const bool simulator_shard_valid = !simulator_role ||
         simulator_shard_text == NULL || simulator_shard_text[0] == '\0' ||
         host_coop_parse_number(simulator_shard_text, 0u,
             BLUEWAKE_COOP_SIMULATOR_SHARDS - 1u, &simulator_shard);
-    const bool token_valid = host_coop_parse_token(
-        getenv("BLUEWAKE_COOP_TOKEN"), hello.session_token);
+    const char* token_text = getenv("BLUEWAKE_COOP_TOKEN");
+    const bool token_given = token_text != NULL && token_text[0] != '\0';
+    // No token means a drop-in join: the hello carries zeros and the server
+    // admits it on the address alone.
+    const bool token_valid = !token_given ||
+        host_coop_parse_token(token_text, hello.session_token);
     if (!port_valid || !slot_valid || !token_valid ||
         !simulator_shard_valid) {
         fprintf(stderr,
@@ -7355,8 +7370,10 @@ static bool host_coop_start(const char* host_path, const char* module_path) {
                 token_valid ? 1u : 0u, simulator_shard_valid ? 1u : 0u);
         return false;
     }
-    hello.slot = simulator_role ? BLUEWAKE_COOP_SIMULATOR_SLOT
-                                : (uint8_t)(player_number - 1u);
+    hello.slot = simulator_role
+        ? BLUEWAKE_COOP_SIMULATOR_SLOT
+        : (slot_given ? (uint8_t)(player_number - 1u)
+                      : BLUEWAKE_COOP_ANY_SLOT);
     hello.simulator_shard = simulator_role ? (uint8_t)simulator_shard : 0u;
     if (!simulator_role && !bluewake_coop_client_load_or_create_identity(
             hello.slot, hello.player_identity)) {

@@ -15,6 +15,14 @@
 #define BLUEWAKE_COOP_STONE2_PROFILE 0x01CDu
 #define BLUEWAKE_COOP_PLAYER_MASK 0x0Fu
 #define BLUEWAKE_COOP_SIMULATOR_SLOT 0xFFu
+// A player who was not given a number asks for whichever slot is free. The
+// server answers with the slot it picked in the ready packet, so joining takes
+// no player number and no session token: start the server, start the game.
+#define BLUEWAKE_COOP_ANY_SLOT 0xFEu
+// The port a player joins when BLUEWAKE_COOP_PORT is unset. It is the port
+// BlueWakeServer.exe already listens on when started with no argument, so
+// neither side has to be told one.
+#define BLUEWAKE_COOP_DEFAULT_PORT 24680u
 #define BLUEWAKE_COOP_SIMULATOR_SHARDS 4u
 #define BLUEWAKE_COOP_BOAT_OWNER_UNREPORTED 0xFFu
 #define BLUEWAKE_COOP_ACTOR_OWNER_UNASSIGNED 0xFFu
@@ -1052,6 +1060,8 @@ typedef enum BlueWakeCoopRejectReason {
     BLUEWAKE_COOP_REJECT_BUILD_MISMATCH = 4,
     BLUEWAKE_COOP_REJECT_SAVE_MISMATCH = 5,
     BLUEWAKE_COOP_REJECT_PLAYER_IDENTITY_MISMATCH = 6,
+    // Every player slot is taken, so a drop-in join has nowhere to go.
+    BLUEWAKE_COOP_REJECT_SERVER_FULL = 7,
 } BlueWakeCoopRejectReason;
 
 typedef enum BlueWakeCoopStopReason {

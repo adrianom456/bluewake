@@ -28,7 +28,8 @@
 #define BLUEWAKE_COOP_SCENE_ACTOR_CACHE_CAPACITY 4096u
 
 enum {
-    kDefaultPort = 24680,
+    // Shared with the player so neither side has to be given a port.
+    kDefaultPort = BLUEWAKE_COOP_DEFAULT_PORT,
     kHandshakeSize = BLUEWAKE_COOP_HELLO_PACKET_SIZE,
     // Four local game clients can leave a newly connected process unscheduled
     // for several seconds while graphics pipelines and game data initialize.
@@ -276,6 +277,13 @@ static int recv_packet_before_deadline(SOCKET socket_value, uint8_t* packet,
     if (packet_size != NULL)
         *packet_size = total;
     return 1;
+}
+
+static int token_is_zero(const uint8_t token[16]) {
+    uint8_t bits = 0u;
+    for (size_t i = 0; i < 16u; ++i)
+        bits |= token[i];
+    return bits == 0u;
 }
 
 static int token_matches(const uint8_t* token, const uint8_t* expected) {
@@ -13424,7 +13432,12 @@ static DWORD WINAPI serve_peer_admission(void* argument) {
                     ? (unsigned)(((unsigned)packet[6] << 8) | packet[7])
                     : 0u);
     }
-    if (valid && !token_matches(hello.session_token, g_session_token)) {
+    // An all-zero token is a drop-in join: this server is reached by address
+    // alone, as the player asked for. A client that does send a token still has
+    // to match, so BLUEWAKE_COOP_TOKEN keeps working for a closed session.
+    const bool offers_token = !token_is_zero(hello.session_token);
+    if (valid && offers_token &&
+        !token_matches(hello.session_token, g_session_token)) {
         valid = false;
         reason = BLUEWAKE_COOP_REJECT_SESSION_TOKEN;
     }
@@ -13440,7 +13453,36 @@ static DWORD WINAPI serve_peer_admission(void* argument) {
         // Build identity and slot reservation must be checked atomically
         // across concurrent handshakes. No socket I/O occurs while locked.
         AcquireSRWLockExclusive(&g_state_lock);
-        if ((g_have_identity || g_pending_identity_reservations != 0u) &&
+        // A drop-in join carries no player number: give it this PC's own slot
+        // when one is held for it, else the lowest free one. Reuse keeps a
+        // player's pending reward authorizations with them across a rejoin.
+        if (!is_simulator && hello.slot == BLUEWAKE_COOP_ANY_SLOT) {
+            unsigned assigned = BLUEWAKE_COOP_PLAYERS;
+            for (unsigned i = 0u; i < BLUEWAKE_COOP_PLAYERS; ++i) {
+                if (g_clients[i] != INVALID_SOCKET ||
+                    g_connection_generation[i] == UINT64_MAX)
+                    continue;
+                if (!player_identity_is_zero(
+                        g_key_progress_auth.player_identity[i]) &&
+                    memcmp(g_key_progress_auth.player_identity[i],
+                           hello.player_identity,
+                           sizeof(hello.player_identity)) == 0) {
+                    assigned = i;
+                    break;
+                }
+                if (assigned == BLUEWAKE_COOP_PLAYERS)
+                    assigned = i;
+            }
+            if (assigned >= BLUEWAKE_COOP_PLAYERS) {
+                valid = false;
+                reason = BLUEWAKE_COOP_REJECT_SERVER_FULL;
+            } else {
+                hello.slot = (uint8_t)assigned;
+            }
+        }
+        if (!valid) {
+            // The drop-in scan above found no free slot.
+        } else if ((g_have_identity || g_pending_identity_reservations != 0u) &&
             memcmp(g_build_id, hello.game_build_id, sizeof(g_build_id)) != 0) {
             valid = false;
             reason = BLUEWAKE_COOP_REJECT_BUILD_MISMATCH;
@@ -13788,8 +13830,15 @@ int main(int argc, char** argv) {
     printf("BlueWake drop-in four-player server\n");
     printf("TCP port: %u\n", port);
     print_server_addresses();
+    printf("Players join with one of the addresses above and their own save;\n"
+           "the first four get a slot and the fifth is turned away. Nothing to\n"
+           "copy: a player needs no token and picks no player number.\n");
+    // Only a session that wants to be closed needs the token, so it is printed
+    // after the normal instructions rather than as the thing to copy.
+    printf("To close this session to other PCs instead, set BLUEWAKE_COOP_TOKEN "
+           "on every player to this session's token.\n");
     print_token(g_session_token);
-    printf("Join any free player slot (1-4) whenever ready. Keep this window open.\n");
+    printf("Keep this window open.\n");
     for (;;) {
         struct sockaddr_in peer_address;
         int peer_address_size = sizeof(peer_address);

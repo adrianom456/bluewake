@@ -266,18 +266,28 @@ static bool client_identity_directory(char* directory, size_t capacity) {
 
 bool bluewake_coop_client_load_or_create_identity(
     uint8_t slot, uint8_t identity_out[16]) {
-    if (slot >= BLUEWAKE_COOP_PLAYERS || identity_out == NULL) return false;
+    if ((slot >= BLUEWAKE_COOP_PLAYERS &&
+         slot != BLUEWAKE_COOP_ANY_SLOT) || identity_out == NULL) return false;
 #if defined(_WIN32)
     char directory[MAX_PATH], path[MAX_PATH], temporary[MAX_PATH];
 #else
     char directory[PATH_MAX], path[PATH_MAX], temporary[PATH_MAX];
 #endif
     if (!client_identity_directory(directory, sizeof(directory))) return false;
+    // A drop-in player has no number yet, so its identity belongs to this PC
+    // rather than to a slot. That is the identity the server matches a rejoin
+    // against to hand the same slot and its pending rewards back.
+    char name[32];
+    if (slot == BLUEWAKE_COOP_ANY_SLOT)
+        (void)snprintf(name, sizeof(name), "player-drop-in.identity");
+    else
+        (void)snprintf(name, sizeof(name), "player-%u.identity",
+                       (unsigned)slot + 1u);
     const int path_length = snprintf(path, sizeof(path),
 #if defined(_WIN32)
-        "%s\\player-%u.identity", directory, (unsigned)slot + 1u);
+        "%s\\%s", directory, name);
 #else
-        "%s/player-%u.identity", directory, (unsigned)slot + 1u);
+        "%s/%s", directory, name);
 #endif
     if (path_length < 0 || (size_t)path_length >= sizeof(path)) return false;
 
@@ -1437,7 +1447,12 @@ static ClientJoinResult join_server_once(const char* address, uint16_t port,
         close_socket(connected);
         return CLIENT_JOIN_PERMANENT;
     }
-    if (ready_out->slot != hello->slot ||
+    // A drop-in join asks for any free slot, so the server's answer is the
+    // assignment rather than an echo. It must still be a real player slot.
+    const bool slot_as_asked = hello->slot == BLUEWAKE_COOP_ANY_SLOT
+        ? ready_out->slot < BLUEWAKE_COOP_PLAYERS
+        : ready_out->slot == hello->slot;
+    if (!slot_as_asked ||
         ready_out->player_count != BLUEWAKE_COOP_PLAYERS ||
         ready_out->connection_generation == 0u) {
         g_last_error = "server returned a mismatched player assignment";
@@ -1915,6 +1930,10 @@ bool bluewake_coop_client_connect(const char* address, uint16_t port,
     if (join_server_bounded(address, port, hello, 0u, false, &g_socket,
                             &ready) != CLIENT_JOIN_OK)
         goto fail;
+    // The server's assignment, not the requested slot: a drop-in join asks for
+    // whichever slot is free. The durable outboxes below are per slot, so this
+    // has to be settled before they are opened.
+    g_slot = ready.slot;
     if (!client_beedle_outbox_open(g_slot, ready.campaign_id) ||
         !client_tbox_outbox_open(g_slot, ready.campaign_id)) {
         g_last_error = "could not open this campaign's durable reward outbox";
@@ -1928,8 +1947,11 @@ bool bluewake_coop_client_connect(const char* address, uint16_t port,
     (void)snprintf(g_server_address, sizeof(g_server_address), "%s", address);
     g_server_port = port;
     g_client_hello = *hello;
+    // Pin the assigned slot so a reconnect returns to this player's own slot
+    // and its pending reward authorizations, instead of asking for any free one
+    // and landing somewhere else.
+    g_client_hello.slot = ready.slot;
     g_client_hello_valid = true;
-    g_slot = hello->slot;
     atomic_store_explicit(&g_connection_generation,
                           ready.connection_generation, memory_order_release);
     g_next_frame = 0;

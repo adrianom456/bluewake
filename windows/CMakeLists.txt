@@ -394,6 +394,11 @@ if(BLUEWAKE_WINDOWS_REGRESSION_TESTS)
         ws2_32 bcrypt iphlpapi)
     add_dependencies(bluewake_coop_server_integration_test
         BlueWakeServerTest BlueWakeServerProductionSwitchTest)
+    add_test(NAME bluewake_coop_drop_in_admission_integration_test
+        COMMAND bluewake_coop_server_integration_test --drop-in-admission-only)
+    set_tests_properties(bluewake_coop_drop_in_admission_integration_test
+        PROPERTIES ENVIRONMENT
+        "BLUEWAKE_COOP_TEST_SERVER_EXE=$<TARGET_FILE:BlueWakeServerTest>")
     add_test(NAME bluewake_coop_boat_ownership_integration_test
         COMMAND bluewake_coop_server_integration_test --boat-ownership-only)
     set_tests_properties(bluewake_coop_boat_ownership_integration_test

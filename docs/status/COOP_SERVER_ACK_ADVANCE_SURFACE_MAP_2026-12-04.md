@@ -24,34 +24,34 @@ on the write side.
 
 | Line  | Shape                  | Status                                            |
 |-------|------------------------|---------------------------------------------------|
-| 11787 | `= 0u` on connect      | **Correct** — fresh session reset                 |
-| 11838 | Slot-origin mismatch   | **Correct** — attacker claim, permanent reject   |
-| 11857 | BOMB RESERVE/FINISH    | **Banked** — txn-ledger FULL conflation         |
-| 11876 | BEEDLE RESERVE/FINISH  | **Banked** — txn-ledger FULL conflation         |
-| 11895 | Legacy BEEDLE_TRADE    | **Correct** — deprecated kind, intentional reject |
-| 11930 | PIG_HIT_RESULT         | **Banked** — queue-FULL conflation               |
-| 11963 | PIG_HIT proximity      | **Correct** — pure validity, no transient queue   |
-| 12501 | Generic apply-result   | **Correct** — guarded by `!durable_commit_failure` |
+| 11795 | `= 0u` on connect      | **Correct** — fresh session reset                 |
+| 11846 | Slot-origin mismatch   | **Correct** — attacker claim, permanent reject   |
+| 11865 | BOMB RESERVE/FINISH    | **Banked** — txn-ledger FULL conflation         |
+| 11884 | BEEDLE RESERVE/FINISH  | **Banked** — txn-ledger FULL conflation         |
+| 11903 | Legacy BEEDLE_TRADE    | **Correct** — deprecated kind, intentional reject |
+| 11938 | PIG_HIT_RESULT         | **Banked** — queue-FULL conflation               |
+| 11971 | PIG_HIT proximity      | **Correct** — pure validity, no transient queue   |
+| 12509 | Generic apply-result   | **Correct** — guarded by `!durable_commit_failure` |
 
 Three sites open (BOMB, BEEDLE, PIG_HIT_RESULT). Five
 sites verified correct.
 
 ## Why the five "correct" sites are correct
 
-- **11787** — this is the reset-to-zero on session start, not
+- **11795** — this is the reset-to-zero on session start, not
   a mid-event advance. No rejection shape to analyze.
-- **11838** — the slot-origin-mismatch leg is a permanent
+- **11846** — the slot-origin-mismatch leg is a permanent
   rejection (attacker claims someone else's slot). There is
   no transient path that could sneak through this test.
-- **11895** — the legacy one-step `BLUEWAKE_COOP_WORLD_BEEDLE_TRADE`
+- **11903** — the legacy one-step `BLUEWAKE_COOP_WORLD_BEEDLE_TRADE`
   kind is explicitly rejected to force clients onto
   RESERVE/FINISH. Intentional terminal-reject by protocol
   design.
-- **11963** — the `BLUEWAKE_COOP_WORLD_PIG_HIT` proximity
+- **11971** — the `BLUEWAKE_COOP_WORLD_PIG_HIT` proximity
   proposal just validates `source_parameters == slot+1u`
   and calls `pig_hit_proposal_matches_locked`. No
   queue/enqueue in this path.
-- **12501** — the generic apply-result ack-advance is
+- **12509** — the generic apply-result ack-advance is
   explicitly gated on `!durable_commit_failure`. On
   durable commit failure the ack is NOT advanced, so the
   client retries. The guard is right there in comment

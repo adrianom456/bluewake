@@ -7152,6 +7152,100 @@ cleanup:
     return passed;
 }
 
+// A drop-in join carries no player number and no session token: the server
+// hands out the lowest free slot, answers with it in READY, and refuses a fifth
+// player because every slot is taken. This is the join BlueWake asks players
+// for: start the server, start the game, nothing to copy and no slot to pick.
+static int test_drop_in_admission_without_token_or_slot(unsigned port) {
+    static const uint8_t no_token[16] = {0};
+    SOCKET peers[BLUEWAKE_COOP_PLAYERS] = {
+        INVALID_SOCKET, INVALID_SOCKET, INVALID_SOCKET, INVALID_SOCKET};
+    SOCKET overflow = INVALID_SOCKET;
+    int passed = 0;
+
+    // One at a time, so the slot the server picks is the next free one and the
+    // assignment this asserts is the server's own order, not a race.
+    for (uint8_t i = 0u; i < BLUEWAKE_COOP_PLAYERS; ++i) {
+        peers[i] = connect_player_with_identity(
+            port, BLUEWAKE_COOP_ANY_SLOT, no_token, 0x42,
+            i == 0u ? 0x25 : 0x24, (uint8_t)(i + 1u));
+        if (peers[i] == INVALID_SOCKET) {
+            fprintf(stderr, "Drop-in player %u could not connect.\n",
+                    (unsigned)i + 1u);
+            goto cleanup;
+        }
+        uint8_t packet[BLUEWAKE_COOP_READY_PACKET_SIZE];
+        size_t size = 0u;
+        BlueWakeCoopReady ready;
+        if (!recv_packet(peers[i], packet, sizeof(packet), &size) ||
+            !bluewake_coop_decode_ready(packet, size, &ready)) {
+            fprintf(stderr,
+                    "Drop-in player %u was not admitted without a token.\n",
+                    (unsigned)i + 1u);
+            goto cleanup;
+        }
+        if (ready.slot != i) {
+            fprintf(stderr,
+                    "Drop-in player %u was given slot %u, expected %u.\n",
+                    (unsigned)i + 1u, (unsigned)ready.slot, (unsigned)i);
+            goto cleanup;
+        }
+        if (ready.player_count != BLUEWAKE_COOP_PLAYERS ||
+            ready.connection_generation == 0u) {
+            fprintf(stderr,
+                    "Drop-in player %u got a malformed READY.\n",
+                    (unsigned)i + 1u);
+            goto cleanup;
+        }
+    }
+
+    // Every slot is taken, so the next player is turned away rather than
+    // displacing somebody or being admitted as a fifth player.
+    overflow = connect_player_with_identity(port, BLUEWAKE_COOP_ANY_SLOT,
+                                           no_token, 0x42, 0x24, 0x7Fu);
+    if (overflow == INVALID_SOCKET) {
+        fputs("The fifth drop-in player could not open a connection.\n",
+              stderr);
+        goto cleanup;
+    }
+    {
+        uint8_t packet[BLUEWAKE_COOP_READY_PACKET_SIZE];
+        size_t size = 0u;
+        BlueWakeCoopReady ready;
+        BlueWakeCoopRejectReason reason =
+            BLUEWAKE_COOP_REJECT_INVALID_HANDSHAKE;
+        if (!recv_packet(overflow, packet, sizeof(packet), &size)) {
+            fputs("A full server closed on the fifth player without saying "
+                  "why.\n", stderr);
+            goto cleanup;
+        }
+        if (bluewake_coop_decode_ready(packet, size, &ready)) {
+            fprintf(stderr,
+                    "A full server admitted a fifth player into slot %u.\n",
+                    (unsigned)ready.slot);
+            goto cleanup;
+        }
+        if (!bluewake_coop_decode_reject(packet, size, &reason) ||
+            reason != BLUEWAKE_COOP_REJECT_SERVER_FULL) {
+            fprintf(stderr,
+                    "A full server rejected the fifth player with reason %u, "
+                    "expected server-full (%u).\n", (unsigned)reason,
+                    (unsigned)BLUEWAKE_COOP_REJECT_SERVER_FULL);
+            goto cleanup;
+        }
+    }
+
+    passed = 1;
+
+cleanup:
+    if (overflow != INVALID_SOCKET)
+        closesocket(overflow);
+    for (uint8_t i = 0u; i < BLUEWAKE_COOP_PLAYERS; ++i)
+        if (peers[i] != INVALID_SOCKET)
+            closesocket(peers[i]);
+    return passed;
+}
+
 static int test_four_player_admission_and_independent_exchanges(
     unsigned port, const uint8_t token[16]) {
     SOCKET peers[BLUEWAKE_COOP_PLAYERS] = {
@@ -14215,7 +14309,8 @@ int wmain(int argc, wchar_t** argv) {
     for (unsigned attempt = 0; attempt < kPortTries; ++attempt) {
         port = choose_port();
         const bool full_suite = !(argc == 2 &&
-            (wcscmp(argv[1], L"--four-player-admission-only") == 0 ||
+            (wcscmp(argv[1], L"--drop-in-admission-only") == 0 ||
+             wcscmp(argv[1], L"--four-player-admission-only") == 0 ||
              wcscmp(argv[1], L"--four-shard-world-state-only") == 0 ||
              wcscmp(argv[1], L"--generic-resource-pickup-receipts-only") == 0 ||
              wcscmp(argv[1], L"--heart-pickup-award-only") == 0 ||
@@ -14265,6 +14360,10 @@ int wmain(int argc, wchar_t** argv) {
         goto cleanup;
     }
 
+    if (argc == 2 && wcscmp(argv[1], L"--drop-in-admission-only") == 0) {
+        result = test_drop_in_admission_without_token_or_slot(port) ? 0 : 1;
+        goto cleanup;
+    }
     if (argc == 2 && wcscmp(argv[1], L"--four-player-admission-only") == 0) {
         result = test_four_player_admission_and_independent_exchanges(
                      port, token)
