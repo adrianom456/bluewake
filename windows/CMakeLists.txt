@@ -13,6 +13,18 @@ if(NOT WIN32)
     message(FATAL_ERROR "windows/ builds BlueWake for Windows only")
 endif()
 
+# The build drives Visual Studio's clang through its GNU front end, where CMake
+# selects the CRT with -nostdlib plus --dependent-lib=msvcrt. That leaves out
+# oldnames.lib, which is where the UCRT keeps the POSIX spellings (open, close,
+# read, write) as aliases for its own _open and friends. zlib-ng's gz* sources
+# call them, so linking zlib1.dll fails on four undefined symbols without it.
+# It has to be added before the fetched dependencies create their targets.
+if(CMAKE_C_COMPILER_FRONTEND_VARIANT STREQUAL "GNU")
+    foreach(bluewake_lang C CXX)
+        string(APPEND CMAKE_${bluewake_lang}_STANDARD_LIBRARIES " -loldnames")
+    endforeach()
+endif()
+
 get_filename_component(BLUEWAKE_REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
 
 # Windows shows the version and publisher under BlueWake.exe's Properties > Details. The version comes
