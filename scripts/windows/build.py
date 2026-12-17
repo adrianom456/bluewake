@@ -1435,7 +1435,12 @@ int main(void) {
 
     # --- 9 app ---------------------------------------------------------------
     def build_app(self):
-        self.run("app-build", ["cmake", "--build", self.app_build, "--target", "BlueWake", "-j", self.args.jobs],
+        # BlueWakeServer is what co-op players host a session on, and package()
+        # copies every .exe it finds, so building it here is what puts it in the
+        # folder. It is small and needs no game code, so every package gets one.
+        self.run("app-build",
+                 ["cmake", "--build", self.app_build, "--target", "BlueWake", "BlueWakeServer",
+                  "-j", self.args.jobs],
                  ninja=True)
         exe = self.app_build / "BlueWake.exe"
         if not exe.exists():
