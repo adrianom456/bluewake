@@ -25,6 +25,11 @@ rem Uncomment to record why a pickup or a reward did not go through
 rem (docs/COOP.md explains what the lines mean).
 rem set BLUEWAKE_COOP_TRACE=1
 
+rem Uncomment to shorten the hitch when you open a chest. Off by default; it
+rem raises how often this player talks to the server, which has not been
+rem measured across a real network. Try it on one player and not the other.
+rem set BLUEWAKE_COOP_FAST_CLAIM=1
+
 echo Joining %BLUEWAKE_COOP_ADDRESS% ...
 "%~dp0BlueWake.exe"
 if not "%ERRORLEVEL%"=="0" (

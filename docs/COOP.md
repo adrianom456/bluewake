@@ -46,6 +46,7 @@ Everything but the address is optional.
 | `BLUEWAKE_COOP_SLOT` | any free slot | Pins this player to slot 1-4 instead of taking the next free one. |
 | `BLUEWAKE_COOP_TOKEN` | unset (no token) | Closes the session: set it on every player to the token the server printed, and only those players are admitted. |
 | `BLUEWAKE_COOP_RENDER_CLONES` | 1 | Draws the other players. `0` leaves them invisible. |
+| `BLUEWAKE_COOP_FAST_CLAIM` | unset (off) | `1` shortens the chest-claim hitch. See below. |
 
 A session with no token is reachable by anyone who can reach the port, which is
 what you want on your own machine or a home network. Use a token when the
@@ -108,10 +109,25 @@ with the server waits, and what the actor index costs. Running it for one player
 and plain `JOIN_COOP.bat` for the other is what separates a cost both players
 pay from one only a single client pays.
 
-One stall is already known and is not subtle: opening a chest waits on the
-server to confirm the claim before the reward is granted, and that wait blocks
-the frame for up to 1500 ms. Expect a hitch at chests until the chest flow is
-moved onto the pickup state machine the other rewards already use.
+One hitch is already known. Opening a chest waits for the server to confirm the
+claim before the reward is granted, and the player who opened it blocks on that
+wait. The claim cannot come back faster than the client exchanges with the
+server, which it does every 33 ms, and it takes two or three of those cycles —
+so roughly 66-100 ms, or two or three dropped frames at 30 fps. The 1500 ms in
+the code is only the ceiling before the claim is given up on, not the usual
+cost; seeing a full 1500 ms means the server never answered.
+
+`BLUEWAKE_COOP_FAST_CLAIM=1` shortens it: while any world event is waiting to
+come back, the client exchanges every 8 ms instead of 33 ms, which cuts the
+chest hitch to well under a frame. It is off by default because it raises the
+exchange rate, and that has only been measured on one PC over loopback, not on
+a real LAN where the extra traffic has to cross a network. Turn it on for one
+player and leave it off for the other to see what it is worth.
+
+Removing the wait altogether needs the chest flow moved onto the pickup state
+machine the other rewards already use. That is not done: a chest reward is
+granted once and a refusal costs the item, so the claim cannot simply be
+answered with "not yet".
 
 ## What is tested, and on what
 

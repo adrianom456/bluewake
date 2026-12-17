@@ -105,6 +105,11 @@ static bool g_suppress_input_until_neutral;
 static BlueWakeCoopWorldEvent g_pending_world_events[
     BLUEWAKE_COOP_CLIENT_REPLAY_EVENT_CAPACITY];
 static uint8_t g_pending_world_event_count;
+
+// The exchange cadence, and the faster one BLUEWAKE_COOP_FAST_CLAIM asks for
+// while a world event is waiting to come back from the server.
+#define BLUEWAKE_COOP_EXCHANGE_POLL_MS 33u
+#define BLUEWAKE_COOP_FAST_CLAIM_POLL_MS 8u
 static uint64_t g_next_world_event_id;
 enum { CLIENT_WORLD_EVENT_RESULT_HISTORY = 64u };
 static uint64_t g_world_event_result_ids[CLIENT_WORLD_EVENT_RESULT_HISTORY];
@@ -1262,6 +1267,29 @@ typedef struct ClientExchangeProfile {
 static int g_client_exchange_profile_enabled = -1;
 static ClientExchangeProfile g_client_exchange_profile;
 
+// Opt-in: poll the server faster while a submitted world event is still in
+// flight. The submitter cannot see its own event until the server has committed
+// it and the next exchange brings it back, and the game thread blocks on that
+// for chest rewards (host_coop_authorize_shared_tbox_reward). At the ordinary
+// 33 ms cadence that costs two or three cycles, so roughly 66-100 ms, which is
+// two or three dropped frames at 30 fps. Off by default: it raises the exchange
+// rate while an event is pending, which has not been measured on a real LAN.
+static int g_world_event_fast_claim_enabled = -1;
+
+static bool client_world_event_fast_claim_enabled(void) {
+    if (g_world_event_fast_claim_enabled < 0) {
+        const char* setting = getenv("BLUEWAKE_COOP_FAST_CLAIM");
+        g_world_event_fast_claim_enabled =
+            setting != NULL && strcmp(setting, "1") == 0;
+        if (g_world_event_fast_claim_enabled != 0)
+            fprintf(stderr,
+                    "[coop-fast-claim] opt-in: polling every %ums while a "
+                    "world event is in flight\n",
+                    BLUEWAKE_COOP_FAST_CLAIM_POLL_MS);
+    }
+    return g_world_event_fast_claim_enabled != 0;
+}
+
 static bool client_exchange_profile_enabled(void) {
     if (g_client_exchange_profile_enabled < 0) {
         const char* setting = getenv("BLUEWAKE_COOP_PROFILE_EXCHANGE");
@@ -1895,10 +1923,18 @@ static void* network_worker(void* unused)
             mailbox_unlock();
             ++g_next_frame;
         }
+        unsigned poll_ms = BLUEWAKE_COOP_EXCHANGE_POLL_MS;
+        if (client_world_event_fast_claim_enabled()) {
+            mailbox_lock();
+            const bool event_in_flight = g_pending_world_event_count != 0u;
+            mailbox_unlock();
+            if (event_in_flight)
+                poll_ms = BLUEWAKE_COOP_FAST_CLAIM_POLL_MS;
+        }
 #if defined(_WIN32)
-        Sleep(33u);
+        Sleep(poll_ms);
 #else
-        const struct timespec delay = {0, 33000000};
+        const struct timespec delay = {0, (long)poll_ms * 1000000L};
         nanosleep(&delay, NULL);
 #endif
     }
